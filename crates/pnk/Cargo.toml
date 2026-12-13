@@ -12,6 +12,12 @@ description = "Unified top-level loader, verifier, diff engine, and runtime prof
 pnk-format = { path = "../pnk-format" }
 pnk-patchops = { path = "../pnk-patchops" }
 pnk-profile = { path = "../pnk-profile" }
+serde.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "pnk-check"
+path = "src/bin/pnk-check.rs"
 
 [dev-dependencies]
 ed25519-dalek.workspace = true

@@ -9,7 +9,7 @@ Copyright (C) 2026 davdxpx. Licensed under `GPL-3.0-only` (see [LICENSE](LICENSE
 - `crates/pnk-format`: `.pnk` v1 ZIP container hardening, zero-game-data validation, `kit.toml` / `compat.toml` parsers, Ed25519 trust/capability evaluation, and module update diffs.
 - `crates/pnk-patchops`: typed patch operations (`patch-ops/1`), capability-gated raw code cuts, and named anchors (`pnk-anchors/1`).
 - `crates/pnk-profile`: `pnk-runtime/1` configuration parser/serializer, lossless `game.tsv` converter, `profile.bin` compiler/verifier, and multi-build shader resolver.
-- `crates/pnk`: unified top-level `.pnk` v1 loader (`pnk::load`, `PnkKit`) tying together format verification, patch-ops, anchors, and runtime profiles.
+- `crates/pnk`: unified top-level `.pnk` v1 loader (`pnk::load`, `PnkKit`), high-level FFI/CLI entry points (`pnk::ops`: `probe_kit_*`, `install_kit_file`, `compile_profile_file`, `diff_kit_impact_files`), and the `pnk-check` CLI binary.
 
 ## Verification
 
