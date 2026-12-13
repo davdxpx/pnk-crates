@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 davdxpx
+// Copyright (C) 2026 davdxpx igawa6
 
 //! Typed patch operations (`patch-ops/1`), gated raw code cuts, and named anchors (`pnk-anchors/1`).
 

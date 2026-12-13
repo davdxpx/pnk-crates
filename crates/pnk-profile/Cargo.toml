@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Core v2 pnk-runtime/1 parser, game.tsv lossless converter, profile.bin compiler, and build shader resolver"
+description = "pnk-runtime/1 parser, game.tsv lossless converter, profile.bin compiler, and build shader resolver"
 
 [dependencies]
 crc32fast.workspace = true

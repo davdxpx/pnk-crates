@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 davdxpx
+// Copyright (C) 2026 davdxpx igawa6
 
 //! `pnk-check` CLI for inspecting, installing, compiling profiles, and diffing `.pnk` v1 archives.
 

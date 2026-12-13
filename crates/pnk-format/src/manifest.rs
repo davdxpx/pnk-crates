@@ -1,4 +1,4 @@
-//! Parsers for `kit.toml` (`pnk/1`, including Core v2 `[abi]` baselines & holds) and `compat.toml` (`pnk-compat/1`).
+//! Parsers for `kit.toml` (`pnk/1`, including `[abi]` baselines & holds) and `compat.toml` (`pnk-compat/1`).
 
 use std::collections::BTreeMap;
 
@@ -207,14 +207,14 @@ pub fn opt_f64(t: &Table, key: &str, scope: &str) -> Result<Option<f64>, PnkErro
     }
 }
 
-/// Explicit hold on a specific epoch gate in `[abi].engine_holds` (Core v2).
+/// Explicit hold on a specific epoch gate in `[abi].engine_holds`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineHold {
     pub gate: String,
     pub reason: String,
 }
 
-/// Loader, shader chain, and Core v2 epoch baseline constraints from `[abi]`.
+/// Loader, shader chain, and epoch baseline constraints from `[abi]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AbiSpec {
     pub core_api: u32,

@@ -100,7 +100,7 @@ fn parses_offset0_kit_with_abi_baseline_holds_and_verifies_modules() {
     let vk_bytes = sk.verifying_key().to_bytes();
     let kid = key_id_hex(&vk_bytes);
 
-    let holds = "engine_holds = [\n  { gate = \"gpu.tex_dead_sweep_v2\", reason = \"Flicker in v1.3.0\" }\n]\n";
+    let holds = "engine_holds = [\n  { gate = \"gpu.tex_dead_sweep\", reason = \"Flicker in v1.3.0\" }\n]\n";
     let caps = "runtime_tuning = true\ntyped_patches = true\nraw_code_cuts = false\ncontent_recipes = false\nnative_screen_fill = false\ncustom_readers = false\nanchors = false\n";
     let compat = b"format = \"pnk-compat/1\"\n[overall]\nstatus = \"playable\"\nconfidence = \"device-verified\"\ntested_versions = [\"1.3.0\"]\n";
 
@@ -113,7 +113,7 @@ fn parses_offset0_kit_with_abi_baseline_holds_and_verifies_modules() {
     assert_eq!(kit.manifest.title_id, "0100000000010000");
     assert_eq!(kit.manifest.abi.engine_baseline, 14);
     assert_eq!(kit.manifest.abi.engine_holds.len(), 1);
-    assert_eq!(kit.manifest.abi.engine_holds[0].gate, "gpu.tex_dead_sweep_v2");
+    assert_eq!(kit.manifest.abi.engine_holds[0].gate, "gpu.tex_dead_sweep");
     assert_eq!(kit.verification.state, SignatureState::Verified);
     assert_eq!(kit.verification.tier, TrustTier::Official);
     assert!(kit.capability_policy.allow_typed_patches);
@@ -359,7 +359,7 @@ fn zero_game_data_rejects_write_and_full_kit_loads_runtime_patches_anchors_and_d
     assert_eq!(hdr.engine_preset, "nintendo_sead_v1");
 
     // Diff test: adding shader file upgrades impact to Shaders; changing code_sha256 upgrades impact to Code.
-    let tree_v2 = canonical_tree_digest(&[
+    let tree_next = canonical_tree_digest(&[
         (
             "profile/runtime.toml",
             b"format = \"pnk-runtime/1\"\n[engine]\nfamily = \"nintendo_sead\"\npreset = \"nintendo_sead_v1\"\n",
@@ -367,18 +367,18 @@ fn zero_game_data_rejects_write_and_full_kit_loads_runtime_patches_anchors_and_d
         ("shaders/base/map.tsv", b"a\tb\n"),
     ])
     .unwrap();
-    let kit_v2_toml = format!(
+    let kit_next_toml = format!(
         "format = \"pnk/1\"\nid = \"peanuts/0100000000010000\"\ntitle_id = \"0100000000010000\"\n\
          name = \"Sample Odyssey\"\nversion = \"1.1.0\"\n[abi]\ncore_api = 2\nmin_app = \"0.3.0\"\n\
          profile_schema = 8\nshader_chain = 2\nengine_baseline = 15\n[game]\nprogram_id = \"0100000000010000\"\nengine = \"nintendo\"\n\
          [capabilities]\nruntime_tuning = true\n[modules]\n\
          profile = {{ sha256 = \"{}\", impact = \"play\" }}\n\
          shaders = {{ sha256 = \"{}\", impact = \"shaders\" }}\n",
-        tree_v2["profile"], tree_v2["shaders"]
+        tree_next["profile"], tree_next["shaders"]
     );
-    let kit_v2_zip = write_container(
-        kit_v2_toml.as_bytes(),
-        Some(&sign_kit_toml(&seed, kit_v2_toml.as_bytes())),
+    let kit_next_zip = write_container(
+        kit_next_toml.as_bytes(),
+        Some(&sign_kit_toml(&seed, kit_next_toml.as_bytes())),
         None,
         &[
             (
@@ -389,12 +389,12 @@ fn zero_game_data_rejects_write_and_full_kit_loads_runtime_patches_anchors_and_d
         ],
     )
     .unwrap();
-    let kit_v2 = load(&kit_v2_zip, &policy).unwrap();
-    let diff = kit_v1.diff_against(&kit_v2);
+    let kit_next = load(&kit_next_zip, &policy).unwrap();
+    let diff = kit_v1.diff_against(&kit_next);
     assert_eq!(diff.impact, UpdateImpact::Shaders);
 
     // Non-code module SHA change stays Play if code_sha256 did not change, and rises to Code when code_sha256 changes.
-    let mut m_play_only: KitManifest = kit_v2.manifest.clone();
+    let mut m_play_only: KitManifest = kit_next.manifest.clone();
     m_play_only.modules.get_mut("profile").unwrap().sha256 = "f".repeat(64);
     m_play_only.modules.get_mut("profile").unwrap().code_sha256 = Some("1".repeat(64));
     let mut m_play_only_next = m_play_only.clone();
