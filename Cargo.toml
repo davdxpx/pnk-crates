@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pnk-format",
+    "crates/pnk-patchops",
+    "crates/pnk-profile",
+    "crates/pnk",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-only"
+authors = ["davdxpx"]
+repository = "https://github.com/davdxpx/pnk-crates"
+
+[workspace.dependencies]
+base64 = "0.22"
+crc32fast = "1.5"
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast"] }
+hex = "0.4"
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.10"
+thiserror = "2.0"
+toml = "0.8"

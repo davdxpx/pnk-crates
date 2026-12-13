@@ -1,0 +1,17 @@
+[package]
+name = "pnk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Unified top-level loader, verifier, diff engine, and runtime profile facade for .pnk v1 kits"
+
+[dependencies]
+pnk-format = { path = "../pnk-format" }
+pnk-patchops = { path = "../pnk-patchops" }
+pnk-profile = { path = "../pnk-profile" }
+
+[dev-dependencies]
+ed25519-dalek.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "pnk-format"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Reads, writes, and verifies Peanuts Native Kit (.pnk v1) containers, manifests, signatures, and diffs"
+
+[dependencies]
+base64.workspace = true
+crc32fast.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+miniz_oxide.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml.workspace = true

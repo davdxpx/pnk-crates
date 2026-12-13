@@ -1,0 +1,29 @@
+//! Shared `.pnk` v1 container, zero-game-data guard, manifest, signature trust, and update diff primitives.
+
+#![deny(unsafe_code)]
+
+pub mod container;
+pub mod diff;
+pub mod error;
+pub mod guard;
+pub mod manifest;
+pub mod trust;
+
+pub use container::{
+    KNOWN_MODULES, MAX_ARCHIVE_BYTES, MAX_ENTRIES, MAX_MANIFEST_BYTES, MAX_PATH_BYTES, MAX_UNPACKED_BYTES,
+    PnkContainer, build_pnk_zip, canonical_module_digest, canonical_tree_digest, open_container, sha256_bytes,
+    sha256_hex, write_container,
+};
+pub use diff::{ChangeKind, KitDiff, ModuleChange, UpdateDiff, default_module_impact, diff_impact, diff_kits};
+pub use error::PnkError;
+pub use guard::{is_forbidden_entry, validate_zero_game_data, validate_zero_game_data_entries};
+pub use manifest::{
+    AbiSpec, BaselineCompatibility, BaselineWindow, BuildEntry, BuildStatus, Capabilities, CompatConfidence,
+    CompatFeatures, CompatReport, CompatStatus, DeviceReport, EngineHold, GameEngine, GameSpec, IssueSeverity,
+    KitManifest, KnownIssue, ModuleDigest, OverallCompat, ShaderResolutionMode, UpdateImpact, parse_compat_report,
+    parse_kit_manifest, parse_strict_toml,
+};
+pub use trust::{
+    CapabilityDecision, CapabilityGateState, KitVerification, SignatureState, TrustPolicy, TrustTier,
+    evaluate_capabilities, format_signature_line, key_id_hex, kit_toml_digest, sign_kit_toml, verify_kit_signature,
+};

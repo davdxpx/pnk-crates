@@ -1,0 +1,13 @@
+[package]
+name = "pnk-patchops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Typed patch operations (patch-ops/1), gated raw code cuts, and named anchors (pnk-anchors/1) for .pnk kits"
+
+[dependencies]
+pnk-format = { path = "../pnk-format" }
+toml.workspace = true
