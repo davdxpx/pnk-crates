@@ -17,9 +17,10 @@ pub use convert::{
 };
 pub use resolve::{BuildMatchKind, BuildResolution, BuildResolver, ResolvedBuild, ShaderPlan, resolve_build_in};
 pub use runtime::{
-    DisplayDefaults, DriverPredicate, DriverRule, EngineSpec, GameOption, GpuPolicies, HostPolicies, MemorySpec,
-    NvnPolicies, PacingSpec, PoliciesSpec, PowerPolicies, ProfileMetadata, RuntimeProfile, parse_runtime_toml,
-    serialize_runtime_toml,
+    DRIVER_BACKENDS, DisplayDefaults, DriverPredicate, DriverRule, ENGINE_FAMILIES, EngineSpec, GameOption,
+    GpuPolicies, HostPolicies, MEM_MODES, MemorySpec, NvnPolicies, PacingSpec, PoliciesSpec, PowerPolicies,
+    ProfileMetadata, RuntimeConfig, RuntimeMemory, RuntimeProfile, is_valid_driver_backend, is_valid_engine_family,
+    is_valid_mem_mode, parse_runtime_config, parse_runtime_toml, serialize_runtime_toml,
 };
 
 #[cfg(test)]

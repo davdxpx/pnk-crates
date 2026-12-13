@@ -153,14 +153,24 @@ pub fn opt_bool(t: &Table, key: &str, default: bool, scope: &str) -> Result<bool
     }
 }
 
-pub fn req_pos_u32(t: &Table, key: &str, scope: &str) -> Result<u32, PnkError> {
-    match t.get(key).and_then(Value::as_integer) {
-        Some(v) if (1..=u32::MAX as i64).contains(&v) => Ok(v as u32),
-        _ => Err(PnkError::new(
+pub fn opt_pos_u32(t: &Table, key: &str, scope: &str) -> Result<Option<u32>, PnkError> {
+    match t.get(key) {
+        None => Ok(None),
+        Some(Value::Integer(v)) if (1..=u32::MAX as i64).contains(v) => Ok(Some(*v as u32)),
+        Some(_) => Err(PnkError::new(
             format!("schema:{scope}.{key}"),
             format!("{scope}.{key} must be a positive 32-bit integer"),
         )),
     }
+}
+
+pub fn req_pos_u32(t: &Table, key: &str, scope: &str) -> Result<u32, PnkError> {
+    opt_pos_u32(t, key, scope)?.ok_or_else(|| {
+        PnkError::new(
+            format!("schema:{scope}.{key}"),
+            format!("{scope}.{key} must be a positive 32-bit integer"),
+        )
+    })
 }
 
 pub fn opt_u32(t: &Table, key: &str, default: u32, scope: &str) -> Result<u32, PnkError> {
@@ -204,6 +214,16 @@ pub fn opt_f64(t: &Table, key: &str, scope: &str) -> Result<Option<f64>, PnkErro
             format!("schema:{scope}.{key}"),
             format!("{scope}.{key} must be a finite number"),
         )),
+    }
+}
+
+pub fn opt_nonneg_f64(t: &Table, key: &str, scope: &str) -> Result<Option<f64>, PnkError> {
+    match opt_f64(t, key, scope)? {
+        Some(v) if v < 0.0 => Err(PnkError::new(
+            format!("schema:{scope}.{key}"),
+            format!("{scope}.{key} must be a non-negative finite number"),
+        )),
+        other => Ok(other),
     }
 }
 
@@ -632,7 +652,7 @@ pub fn parse_kit_manifest(bytes: &[u8]) -> Result<KitManifest, PnkError> {
         min_app: req_str(abi_tbl, "min_app", "abi")?.to_string(),
         profile_schema: req_pos_u32(abi_tbl, "profile_schema", "abi")?,
         shader_chain: req_pos_u32(abi_tbl, "shader_chain", "abi")?,
-        engine_baseline: opt_u32(abi_tbl, "engine_baseline", 0, "abi")?,
+        engine_baseline: opt_pos_u32(abi_tbl, "engine_baseline", "abi")?.unwrap_or(0),
         engine_holds: parse_engine_holds(abi_tbl)?,
     };
 
@@ -904,16 +924,16 @@ pub fn parse_compat_report(bytes: &[u8]) -> Result<CompatReport, PnkError> {
                 kit_version: opt_str(t, "kit_version", "device_reports")?.map(str::to_string),
                 app_version: opt_str(t, "app_version", "device_reports")?.map(str::to_string),
                 status: st,
-                fps_avg: opt_f64(t, "fps_avg", "device_reports")?,
-                fps_p1: opt_f64(t, "fps_p1", "device_reports")?,
+                fps_avg: opt_nonneg_f64(t, "fps_avg", "device_reports")?,
+                fps_p1: opt_nonneg_f64(t, "fps_p1", "device_reports")?,
                 temp_c_avg: opt_f64(t, "temp_c_avg", "device_reports")?,
                 temp_c_peak: opt_f64(t, "temp_c_peak", "device_reports")?,
-                power_w_avg: opt_f64(t, "power_w_avg", "device_reports")?,
-                cpu_frame_ms: opt_f64(t, "cpu_frame_ms", "device_reports")?,
-                gpu_frame_ms: opt_f64(t, "gpu_frame_ms", "device_reports")?,
-                ram_peak_mb: opt_f64(t, "ram_peak_mb", "device_reports")?,
+                power_w_avg: opt_nonneg_f64(t, "power_w_avg", "device_reports")?,
+                cpu_frame_ms: opt_nonneg_f64(t, "cpu_frame_ms", "device_reports")?,
+                gpu_frame_ms: opt_nonneg_f64(t, "gpu_frame_ms", "device_reports")?,
+                ram_peak_mb: opt_nonneg_f64(t, "ram_peak_mb", "device_reports")?,
                 ram_drift_mb_per_min: opt_f64(t, "ram_drift_mb_per_min", "device_reports")?,
-                render_passes_avg: opt_f64(t, "render_passes_avg", "device_reports")?,
+                render_passes_avg: opt_nonneg_f64(t, "render_passes_avg", "device_reports")?,
                 screen_shape: opt_str(t, "screen_shape", "device_reports")?.map(str::to_string),
                 tested_on: opt_str(t, "tested_on", "device_reports")?.map(str::to_string),
                 notes: opt_str(t, "notes", "device_reports")?.map(str::to_string),
@@ -949,4 +969,49 @@ pub fn parse_compat_report(bytes: &[u8]) -> Result<CompatReport, PnkError> {
         device_reports,
         known_issues,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compat_report_enforces_nonneg_telemetry_and_allows_signed_drift() {
+        let neg_power = b"format = \"pnk-compat/1\"\n[overall]\nstatus = \"playable\"\nconfidence = \"device-verified\"\n[[device_reports]]\ndevice = \"AYN Thor\"\ngame_version = \"1.0.0\"\nstatus = \"playable\"\npower_w_avg = -1.0\n";
+        assert_eq!(
+            parse_compat_report(neg_power).unwrap_err().code,
+            "schema:device_reports.power_w_avg"
+        );
+
+        let neg_fps = b"format = \"pnk-compat/1\"\n[overall]\nstatus = \"playable\"\nconfidence = \"device-verified\"\n[[device_reports]]\ndevice = \"AYN Thor\"\ngame_version = \"1.0.0\"\nstatus = \"playable\"\nfps_avg = -5.0\n";
+        assert_eq!(
+            parse_compat_report(neg_fps).unwrap_err().code,
+            "schema:device_reports.fps_avg"
+        );
+
+        let nan_fps = b"format = \"pnk-compat/1\"\n[overall]\nstatus = \"playable\"\nconfidence = \"device-verified\"\n[[device_reports]]\ndevice = \"AYN Thor\"\ngame_version = \"1.0.0\"\nstatus = \"playable\"\nfps_avg = nan\n";
+        assert_eq!(
+            parse_compat_report(nan_fps).unwrap_err().code,
+            "schema:device_reports.fps_avg"
+        );
+
+        let signed_drift = b"format = \"pnk-compat/1\"\n[overall]\nstatus = \"playable\"\nconfidence = \"device-verified\"\n[[device_reports]]\ndevice = \"AYN Thor\"\ngame_version = \"1.0.0\"\nstatus = \"playable\"\nram_drift_mb_per_min = -1.5\ntemp_c_avg = -5.0\n";
+        let report = parse_compat_report(signed_drift).expect("signed drift and temp should parse");
+        assert_eq!(report.device_reports[0].ram_drift_mb_per_min, Some(-1.5));
+        assert_eq!(report.device_reports[0].temp_c_avg, Some(-5.0));
+    }
+
+    #[test]
+    fn kit_manifest_rejects_explicit_zero_engine_baseline_and_defaults_omitted() {
+        let base_prefix = "format = \"pnk/1\"\nid = \"peanuts/0100000000010000\"\ntitle_id = \"0100000000010000\"\nname = \"Test\"\nversion = \"1.0.0\"\n[abi]\ncore_api = 2\nmin_app = \"0.3.0\"\nprofile_schema = 8\nshader_chain = 2\n";
+        let base_suffix = "[game]\nprogram_id = \"0100000000010000\"\nengine = \"custom\"\n[capabilities]\n[modules]\nprofile = { sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\", impact = \"play\" }\n";
+
+        let omitted = format!("{base_prefix}{base_suffix}");
+        let parsed_omitted = parse_kit_manifest(omitted.as_bytes()).expect("omitted engine_baseline should default");
+        assert_eq!(parsed_omitted.abi.engine_baseline, 0);
+
+        let zero_explicit = format!("{base_prefix}engine_baseline = 0\n{base_suffix}");
+        let err = parse_kit_manifest(zero_explicit.as_bytes()).expect_err("explicit engine_baseline = 0 must fail");
+        assert_eq!(err.code, "schema:abi.engine_baseline");
+    }
 }

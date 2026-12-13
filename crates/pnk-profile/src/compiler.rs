@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 davdxpx igawa6
+
 //! On-device binary `profile.bin` compiler (< 10 ms target; typically microseconds).
 
 use crc32fast::Hasher as Crc32;
@@ -64,11 +67,18 @@ pub fn compile_profile_bin(profile: &RuntimeProfile, engine_baseline: u32) -> Ve
     out.extend_from_slice(&PROFILE_BIN_VERSION.to_le_bytes());
     out.extend_from_slice(&engine_baseline.to_le_bytes());
 
+    let app_pool = profile.memory.app_pool_bytes.unwrap_or(profile.memory.app_pool);
+    let mem_stack = profile
+        .memory
+        .stack_size_kb
+        .map(|kb| u64::from(kb).saturating_mul(1024))
+        .unwrap_or(profile.memory.mem_stack);
+
     out.extend_from_slice(&profile.memory.mem_reserve.to_le_bytes());
     out.extend_from_slice(&profile.memory.mem_alias.to_le_bytes());
     out.extend_from_slice(&profile.memory.sys_resource.to_le_bytes());
-    out.extend_from_slice(&profile.memory.app_pool.to_le_bytes());
-    out.extend_from_slice(&profile.memory.mem_stack.to_le_bytes());
+    out.extend_from_slice(&app_pool.to_le_bytes());
+    out.extend_from_slice(&mem_stack.to_le_bytes());
     out.extend_from_slice(&profile.memory.mem_used.to_le_bytes());
     out.extend_from_slice(&profile.memory.stdalloc_cap.to_le_bytes());
     out.push(profile.memory.address_space_bits);
