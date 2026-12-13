@@ -229,7 +229,7 @@ fn probe_kit_reports_delegated_root_and_role() {
 
     let policy = TrustPolicy {
         root_keys: HashMap::from([(root_kid.clone(), root_vk)]),
-        now_utc_date: Some("2026-06-01".to_string()),
+        now_utc_date: Some("2026-12-13".to_string()),
         ..TrustPolicy::default()
     };
     let probed = probe_kit_file(&path, &policy, None).unwrap();
@@ -240,7 +240,17 @@ fn probe_kit_reports_delegated_root_and_role() {
     let json = to_json_string(&probed).unwrap();
     assert!(json.contains("\"delegation_role\":\"trusted_ci\""));
 
-    // Also exercise pnk-check CLI subcommands: probe --root-key --date, verify-cert, verify-delegations, verify-revocations
+    // Omitting now_utc_date on dated kit.cert must fail with "expired"
+    let no_date_policy = TrustPolicy {
+        root_keys: HashMap::from([(root_kid, root_vk)]),
+        ..TrustPolicy::default()
+    };
+    assert_eq!(
+        probe_kit_file(&path, &no_date_policy, None).unwrap_err().code,
+        "expired"
+    );
+
+    // Also exercise pnk-check CLI subcommands: probe --root-key --date, verify-cert --date, verify-delegations, verify-revocations
     let bin = env!("CARGO_BIN_EXE_pnk-check");
     let root_hex = root_vk.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let del_hex = del_vk.iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -253,7 +263,7 @@ fn probe_kit_reports_delegated_root_and_role() {
             "--root-key",
             &root_hex,
             "--date",
-            "2026-06-01",
+            "2026-12-13",
         ])
         .output()
         .unwrap();
@@ -262,14 +272,51 @@ fn probe_kit_reports_delegated_root_and_role() {
     assert!(probe_stdout.contains("\"tier\":\"official\""));
     assert!(probe_stdout.contains("\"delegation_role\":\"trusted_ci\""));
 
+    // Invalid --date on pnk-check must fail with "usage"
+    let out_bad_date = Command::new(bin)
+        .args([
+            "probe",
+            path.to_str().unwrap(),
+            "--root-key",
+            &root_hex,
+            "--date",
+            "2026-02-29",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_bad_date.status.success());
+    assert!(
+        String::from_utf8(out_bad_date.stderr)
+            .unwrap()
+            .contains("\"code\":\"usage\"")
+    );
+
     let cert_path = dir.join("kit.cert");
     fs::write(&cert_path, &cert).unwrap();
     let out_cert = Command::new(bin)
-        .args(["verify-cert", cert_path.to_str().unwrap(), &root_hex])
+        .args([
+            "verify-cert",
+            cert_path.to_str().unwrap(),
+            &root_hex,
+            "--date",
+            "2026-12-13",
+        ])
         .output()
         .unwrap();
     assert!(out_cert.status.success(), "{:?}", out_cert);
     assert!(String::from_utf8(out_cert.stdout).unwrap().contains(&del_kid));
+
+    // verify-cert without --date on dated cert must fail with "expired"
+    let out_cert_nodate = Command::new(bin)
+        .args(["verify-cert", cert_path.to_str().unwrap(), &root_hex])
+        .output()
+        .unwrap();
+    assert!(!out_cert_nodate.status.success());
+    assert!(
+        String::from_utf8(out_cert_nodate.stderr)
+            .unwrap()
+            .contains("\"code\":\"expired\"")
+    );
 
     let del_body = format!(
         "format = \"pnk-delegations/1\"\n\n[[delegations]]\nkey_id = \"{del_kid}\"\npubkey = \"{del_hex}\"\nrole = \"trusted_ci\"\nscope_title_ids = [\"010000000000BEEF\"]\n"

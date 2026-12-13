@@ -450,7 +450,7 @@ fn two_level_pki_root_to_delegated_key_kit_cert_verification() {
 
     let valid_policy = TrustPolicy {
         root_keys: HashMap::from([(root_kid.clone(), root_vk)]),
-        now_utc_date: Some("2026-06-15".to_string()),
+        now_utc_date: Some("2026-12-13".to_string()),
         ..TrustPolicy::default()
     };
 
@@ -462,6 +462,13 @@ fn two_level_pki_root_to_delegated_key_kit_cert_verification() {
     assert_eq!(kit.verification.delegated_by_root.as_deref(), Some(root_kid.as_str()));
     assert_eq!(kit.verification.delegation_role.as_deref(), Some("official_catalog"));
     assert!(kit.capability_policy.allow_raw_code_cuts);
+
+    // 1b. Omitting now_utc_date on a dated kit.cert must fail with "expired" (no silent bypass)
+    let missing_date_policy = TrustPolicy {
+        now_utc_date: None,
+        ..valid_policy.clone()
+    };
+    assert_eq!(load(&zip_bytes, &missing_date_policy).unwrap_err().code, "expired");
 
     // 2. Unknown root leaves kit unpromoted (LocalUnsigned / UnknownKey)
     let unknown_root_kit = load(&zip_bytes, &TrustPolicy::default()).expect("unknown root should not error");
@@ -537,6 +544,7 @@ fn two_level_pki_root_to_delegated_key_kit_cert_verification() {
     .unwrap();
     let min_policy = TrustPolicy {
         root_keys: HashMap::from([(key_id_hex(&root_vk), root_vk)]),
+        now_utc_date: Some("2026-12-13".to_string()),
         ..TrustPolicy::default()
     };
     let min_kit = load(&min_zip, &min_policy).unwrap();

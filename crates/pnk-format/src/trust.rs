@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 davdxpx igawa6
+
 //! Ed25519 signature verification (`kit.sig`) and 3-tier capability trust evaluation (`pnk-1.md` section 8).
 
 use std::collections::{HashMap, HashSet};
@@ -7,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::container::sha256_bytes;
-use crate::delegation::{inspect_kit_cert, is_valid_utc_date};
+use crate::delegation::{check_date_window, inspect_kit_cert, is_valid_utc_date};
 use crate::error::PnkError;
 use crate::manifest::{Capabilities, decode_strict_utf8_lf};
 
@@ -237,24 +240,12 @@ pub fn verify_kit_signature_with_cert(
                     format!("kit.cert does not authorize title_id {title_id:?}"),
                 ));
             }
-            if let Some(now) = policy.now_utc_date.as_deref() {
-                if let Some(vf) = cert.valid_from.as_deref()
-                    && now < vf
-                {
-                    return Err(PnkError::new(
-                        "expired",
-                        format!("kit.cert is not valid until {vf} (current date {now})"),
-                    ));
-                }
-                if let Some(ea) = cert.expires_at.as_deref()
-                    && now > ea
-                {
-                    return Err(PnkError::new(
-                        "expired",
-                        format!("kit.cert expired on {ea} (current date {now})"),
-                    ));
-                }
-            }
+            check_date_window(
+                cert.valid_from.as_deref(),
+                cert.expires_at.as_deref(),
+                policy.now_utc_date.as_deref(),
+                "kit.cert",
+            )?;
             Some(cert)
         } else {
             None

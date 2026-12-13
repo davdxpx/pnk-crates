@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 davdxpx igawa6
+
 //! Strict untrusted `.pnk` v1 ZIP container reader, writer (for tests/tools), and canonical module digest calculator.
 
 use std::collections::{BTreeMap, HashSet};

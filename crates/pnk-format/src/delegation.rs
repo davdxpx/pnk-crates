@@ -328,6 +328,77 @@ pub fn verify_signed_toml<'a>(
     Ok((body, outcome.verified_ids))
 }
 
+/// Validates `valid_from <= now_utc_date <= expires_at` when any date bound is set.
+///
+/// Rejects dated certificates/delegations when `now_utc_date` is `None` so date windows cannot be bypassed.
+pub fn check_date_window(
+    valid_from: Option<&str>,
+    expires_at: Option<&str>,
+    now_utc_date: Option<&str>,
+    subject: &str,
+) -> Result<(), PnkError> {
+    if valid_from.is_none() && expires_at.is_none() {
+        return Ok(());
+    }
+    let Some(now) = now_utc_date else {
+        return Err(PnkError::new(
+            "expired",
+            format!("{subject} specifies validity dates; verification requires current UTC date (`now_utc_date`)"),
+        ));
+    };
+    if !is_valid_utc_date(now) {
+        return Err(PnkError::new(
+            "date",
+            format!("invalid now_utc_date {now:?}; expected YYYY-MM-DD"),
+        ));
+    }
+    if let Some(vf) = valid_from
+        && now < vf
+    {
+        return Err(PnkError::new(
+            "expired",
+            format!("{subject} is not valid until {vf} (current date {now})"),
+        ));
+    }
+    if let Some(ea) = expires_at
+        && now > ea
+    {
+        return Err(PnkError::new(
+            "expired",
+            format!("{subject} expired on {ea} (current date {now})"),
+        ));
+    }
+    Ok(())
+}
+
+/// Parses and verifies a signed `delegations.toml` (`pnk-delegations/1`) document against `root_keys`,
+/// enforcing optional date windows when `now_utc_date` is set (or rejecting dated entries if `enforce_dates` is true).
+pub fn parse_and_verify_delegations_at(
+    bytes: &[u8],
+    root_keys: &HashMap<String, [u8; 32]>,
+    revoked_key_ids: &HashSet<String>,
+    now_utc_date: Option<&str>,
+) -> Result<DelegationsDoc, PnkError> {
+    if let Some(now) = now_utc_date
+        && !is_valid_utc_date(now)
+    {
+        return Err(PnkError::new(
+            "date",
+            format!("invalid now_utc_date {now:?}; expected YYYY-MM-DD"),
+        ));
+    }
+    let doc = parse_and_verify_delegations(bytes, root_keys, revoked_key_ids)?;
+    for entry in &doc.entries {
+        check_date_window(
+            entry.valid_from.as_deref(),
+            entry.expires_at.as_deref(),
+            now_utc_date,
+            &format!("delegation {}", entry.key_id),
+        )?;
+    }
+    Ok(doc)
+}
+
 /// Parses and verifies a signed `delegations.toml` (`pnk-delegations/1`) document against `root_keys`.
 pub fn parse_and_verify_delegations(
     bytes: &[u8],
@@ -525,14 +596,46 @@ pub fn parse_and_verify_kit_cert(
     Ok(cert)
 }
 
-/// Formats an unsigned `kit.cert` (`pnk-cert/1`) TOML body.
+/// Formats and validates an unsigned `kit.cert` (`pnk-cert/1`) TOML body.
 pub fn format_kit_cert_toml(
     delegated_pubkey: &[u8; 32],
     role: DelegationRole,
     scope_title_ids: &[&str],
     valid_from: Option<&str>,
     expires_at: Option<&str>,
-) -> String {
+) -> Result<String, PnkError> {
+    VerifyingKey::from_bytes(delegated_pubkey).map_err(|e| {
+        PnkError::new(
+            "schema:cert.delegated_pubkey",
+            format!("cert.delegated_pubkey is not a valid Ed25519 public key: {e}"),
+        )
+    })?;
+    for tid in scope_title_ids {
+        if !is_hex(tid, 16, 16, false) {
+            return Err(PnkError::new(
+                "schema:cert.scope_title_ids",
+                format!("cert.scope_title_ids entry {tid:?} must be 16 hex digits"),
+            ));
+        }
+    }
+    if let Some(vf) = valid_from
+        && !is_valid_utc_date(vf)
+    {
+        return Err(PnkError::new(
+            "schema:cert.valid_from",
+            format!("cert.valid_from must be a valid YYYY-MM-DD UTC date, got {vf:?}"),
+        ));
+    }
+    if let Some(ea) = expires_at
+        && !is_valid_utc_date(ea)
+    {
+        return Err(PnkError::new(
+            "schema:cert.expires_at",
+            format!("cert.expires_at must be a valid YYYY-MM-DD UTC date, got {ea:?}"),
+        ));
+    }
+    validate_date_window(valid_from, expires_at, "cert")?;
+
     let mut out = format!(
         "format = \"pnk-cert/1\"\ndelegated_key_id = \"{}\"\ndelegated_pubkey = \"{}\"\nrole = \"{}\"\n",
         key_id_hex(delegated_pubkey),
@@ -549,7 +652,7 @@ pub fn format_kit_cert_toml(
     if let Some(ea) = expires_at {
         out.push_str(&format!("expires_at = \"{ea}\"\n"));
     }
-    out
+    Ok(out)
 }
 
 /// Builds and signs a `kit.cert` (`pnk-cert/1`) using an offline root Ed25519 secret seed.
@@ -561,7 +664,7 @@ pub fn sign_kit_cert(
     valid_from: Option<&str>,
     expires_at: Option<&str>,
 ) -> Result<Vec<u8>, PnkError> {
-    let body = format_kit_cert_toml(delegated_pubkey, role, scope_title_ids, valid_from, expires_at);
+    let body = format_kit_cert_toml(delegated_pubkey, role, scope_title_ids, valid_from, expires_at)?;
     sign_signed_toml(root_seed, body.as_bytes())
 }
 
@@ -758,5 +861,31 @@ mod tests {
         let toml_cfg = format!("root_keys = [\"{}\"]\n", STANDARD.encode(root_vk));
         let parsed_toml = parse_root_keys_bytes(toml_cfg.as_bytes()).unwrap();
         assert_eq!(parsed_toml.get(&root_kid), Some(&root_vk));
+
+        // format_kit_cert_toml validates scope_title_ids and dates
+        assert_eq!(
+            format_kit_cert_toml(&del_vk, DelegationRole::Maintainer, &["bad"], None, None)
+                .unwrap_err()
+                .code,
+            "schema:cert.scope_title_ids"
+        );
+        assert_eq!(
+            format_kit_cert_toml(&del_vk, DelegationRole::Maintainer, &[], Some("2026-02-29"), None)
+                .unwrap_err()
+                .code,
+            "schema:cert.valid_from"
+        );
+        assert_eq!(
+            format_kit_cert_toml(
+                &del_vk,
+                DelegationRole::Maintainer,
+                &[],
+                Some("2026-12-31"),
+                Some("2026-01-01")
+            )
+            .unwrap_err()
+            .code,
+            "schema:cert.expires_at"
+        );
     }
 }
