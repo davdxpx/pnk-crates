@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 davdxpx igawa6
+// Copyright (C) 2026 davdxpx
 
 //! Shared `.pnk` v1 container, zero-game-data guard, manifest, signature trust, and update diff primitives.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 davdxpx igawa6
+// Copyright (C) 2026 davdxpx
 
 //! `profile/runtime.toml` (`pnk-runtime/1`) data model, strict parser, and serializer.
 

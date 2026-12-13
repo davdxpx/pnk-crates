@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 davdxpx igawa6
+// Copyright (C) 2026 davdxpx
 
 //! Top-level `.pnk` v1 loader enforcing container structure, signatures, module digests, capabilities,
 //! patch-ops, anchors, and runtime profiles.

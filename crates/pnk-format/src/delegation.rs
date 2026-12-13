@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 davdxpx igawa6
+// Copyright (C) 2026 davdxpx
 
 //! Two-level PKI primitives: offline root master keys, `delegations.toml` (`pnk-delegations/1`),
 //! `revocations.toml` (`pnk-revocations/1`), inline `kit.cert` (`pnk-cert/1`), and `# mncf-signature:` TOML trailers.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 davdxpx igawa6
+// Copyright (C) 2026 davdxpx
 
 //! Ed25519 signature verification (`kit.sig`) and 3-tier capability trust evaluation (`pnk-1.md` section 8).
 

@@ -2,7 +2,7 @@
 
 Shared GPL-3.0-only Rust crates for the Peanuts Native Kit (`.pnk` v1) ecosystem.
 
-Copyright (C) 2026 davdxpx igawa6. Licensed under `GPL-3.0-only` (see [LICENSE](LICENSE)).
+Copyright (C) 2026 davdxpx. Licensed under `GPL-3.0-only` (see [LICENSE](LICENSE)).
 
 ## Workspace Crates
 

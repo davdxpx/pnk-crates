@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 davdxpx igawa6
+// Copyright (C) 2026 davdxpx
 
 //! Pure-Rust high-level kit operations matching the 4-function `PackNative` JNI contract
 //! (`probe_kit_*`, `install_kit_file`, `compile_profile_file`, `diff_kit_impact_files`).
