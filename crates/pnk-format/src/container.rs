@@ -36,7 +36,7 @@ pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-/// Maps an archive file path (other than `kit.toml` and `kit.sig`) to its owning module name.
+/// Maps an archive file path (other than `kit.toml`, `kit.sig`, and `kit.cert`) to its owning module name.
 pub fn module_for_path(path: &str) -> Option<&'static str> {
     if path == "compat.toml" {
         return Some("compat");
@@ -93,7 +93,7 @@ pub fn canonical_tree_digest(files: &[(&str, &[u8])]) -> Result<BTreeMap<String,
             return Err(PnkError::new("path", format!("invalid entry path {path:?}")));
         }
         validate_zero_game_data(path)?;
-        if path == "kit.toml" || path == "kit.sig" {
+        if path == "kit.toml" || path == "kit.sig" || path == "kit.cert" {
             continue;
         }
         let module = module_for_path(path)
@@ -128,6 +128,11 @@ impl PnkContainer {
         self.entries.get("kit.sig").map(Vec::as_slice)
     }
 
+    /// Raw bytes of `kit.cert`, if present.
+    pub fn kit_cert(&self) -> Option<&[u8]> {
+        self.entries.get("kit.cert").map(Vec::as_slice)
+    }
+
     /// Raw bytes of `compat.toml`, if present.
     pub fn compat_toml(&self) -> Option<&[u8]> {
         self.entries.get("compat.toml").map(Vec::as_slice)
@@ -142,7 +147,7 @@ impl PnkContainer {
     pub fn module_digests(&self) -> Result<BTreeMap<String, String>, PnkError> {
         let mut grouped: BTreeMap<String, Vec<(&str, &[u8])>> = BTreeMap::new();
         for (path, bytes) in &self.entries {
-            if path == "kit.toml" || path == "kit.sig" {
+            if path == "kit.toml" || path == "kit.sig" || path == "kit.cert" {
                 continue;
             }
             let module = module_for_path(path).ok_or_else(|| {
@@ -276,7 +281,7 @@ fn parse_central_directory(data: &[u8]) -> Result<Vec<CdEntry>, PnkError> {
 }
 
 fn is_manifest_or_tsv(path: &str) -> bool {
-    path == "kit.sig" || path.ends_with(".toml") || path.ends_with(".tsv")
+    path == "kit.sig" || path == "kit.cert" || path.ends_with(".toml") || path.ends_with(".tsv")
 }
 
 fn read_checked_entry(
@@ -453,8 +458,9 @@ pub fn open_container(data: &[u8]) -> Result<PnkContainer, PnkError> {
         ));
     }
 
-    if let Some(sig_pos) = cd_entries.iter().position(|e| e.name == "kit.sig") {
-        if sig_pos != 1 {
+    let sig_pos = cd_entries.iter().position(|e| e.name == "kit.sig");
+    if let Some(pos) = sig_pos {
+        if pos != 1 {
             return Err(PnkError::new(
                 "zip",
                 "kit.sig must be the second ZIP entry when present",
@@ -465,6 +471,28 @@ pub fn open_container(data: &[u8]) -> Result<PnkContainer, PnkError> {
             return Err(PnkError::new(
                 "zip",
                 "kit.sig must be stored uncompressed (method 0) and unencrypted",
+            ));
+        }
+    }
+
+    if let Some(cert_pos) = cd_entries.iter().position(|e| e.name == "kit.cert") {
+        if sig_pos != Some(1) {
+            return Err(PnkError::new(
+                "zip",
+                "kit.cert requires kit.sig to be present as the second ZIP entry",
+            ));
+        }
+        if cert_pos != 2 {
+            return Err(PnkError::new(
+                "zip",
+                "kit.cert must be the third ZIP entry immediately following kit.sig",
+            ));
+        }
+        let cert_entry = &cd_entries[2];
+        if cert_entry.method != 0 || (cert_entry.flags & 1) != 0 {
+            return Err(PnkError::new(
+                "zip",
+                "kit.cert must be stored uncompressed (method 0) and unencrypted",
             ));
         }
     }
@@ -523,6 +551,21 @@ pub fn open_container(data: &[u8]) -> Result<PnkContainer, PnkError> {
                 ));
             }
         }
+        if e.name == "kit.cert" {
+            let expected_cert_offset = occupied
+                .get(1)
+                .map(|&(_, end)| end)
+                .ok_or_else(|| PnkError::new("zip", "kit.sig must precede kit.cert"))?;
+            if (e.local_offset as usize) != expected_cert_offset {
+                return Err(PnkError::new(
+                    "zip",
+                    format!(
+                        "kit.cert local offset {} must immediately follow kit.sig end {}",
+                        e.local_offset, expected_cert_offset
+                    ),
+                ));
+            }
+        }
         let bytes = read_checked_entry(data, cd_offset, e, &mut occupied, &mut total_unpacked)?;
         entries.insert(e.name.clone(), bytes);
     }
@@ -530,16 +573,27 @@ pub fn open_container(data: &[u8]) -> Result<PnkContainer, PnkError> {
     Ok(PnkContainer { entries })
 }
 
-/// Builds a valid `.pnk` ZIP archive with `kit.toml` stored at offset 0 (method 0), optional `kit.sig` second (method 0),
-/// and remaining entries stored/deflated cleanly. Rejects invalid entry paths and forbidden game/key payloads.
-pub fn build_pnk_zip(
+/// Builds a valid `.pnk` ZIP archive with `kit.toml` stored at offset 0 (method 0), optional `kit.sig` second
+/// (method 0), optional `kit.cert` third (method 0, requires `kit.sig`), and remaining entries stored/deflated cleanly.
+/// Rejects invalid entry paths and forbidden game/key payloads.
+pub fn build_pnk_zip_with_cert(
     kit_toml: &[u8],
     kit_sig: Option<&[u8]>,
+    kit_cert: Option<&[u8]>,
     payload_entries: &[(&str, &[u8], bool)],
 ) -> Result<Vec<u8>, PnkError> {
+    if kit_cert.is_some() && kit_sig.is_none() {
+        return Err(PnkError::new("zip", "kit.cert requires kit.sig"));
+    }
     for &(name, _, _) in payload_entries {
         if !is_valid_entry_path(name, false) {
             return Err(PnkError::new("path", format!("invalid entry path {name:?}")));
+        }
+        if name == "kit.toml" || name == "kit.sig" || name == "kit.cert" {
+            return Err(PnkError::new(
+                "zip",
+                format!("{name:?} cannot be passed in payload_entries"),
+            ));
         }
         validate_zero_game_data(name)?;
     }
@@ -596,6 +650,9 @@ pub fn build_pnk_zip(
     if let Some(sig) = kit_sig {
         write_entry("kit.sig", sig, false);
     }
+    if let Some(cert) = kit_cert {
+        write_entry("kit.cert", cert, false);
+    }
     for &(name, raw, deflate) in payload_entries {
         write_entry(name, raw, deflate);
     }
@@ -635,10 +692,22 @@ pub fn build_pnk_zip(
     Ok(archive)
 }
 
-/// Writes a `.pnk` archive with `kit.toml`, optional `kit.sig`, optional `compat.toml`, and deflated payload files.
-pub fn write_container(
+/// Builds a valid `.pnk` ZIP archive with `kit.toml` stored at offset 0 (method 0), optional `kit.sig` second (method 0),
+/// and remaining entries stored/deflated cleanly. Rejects invalid entry paths and forbidden game/key payloads.
+pub fn build_pnk_zip(
     kit_toml: &[u8],
     kit_sig: Option<&[u8]>,
+    payload_entries: &[(&str, &[u8], bool)],
+) -> Result<Vec<u8>, PnkError> {
+    build_pnk_zip_with_cert(kit_toml, kit_sig, None, payload_entries)
+}
+
+/// Writes a `.pnk` archive with `kit.toml`, optional `kit.sig`, optional `kit.cert`, optional `compat.toml`,
+/// and deflated payload files.
+pub fn write_container_with_cert(
+    kit_toml: &[u8],
+    kit_sig: Option<&[u8]>,
+    kit_cert: Option<&[u8]>,
     compat_toml: Option<&[u8]>,
     payload_entries: &[(&str, &[u8])],
 ) -> Result<Vec<u8>, PnkError> {
@@ -649,5 +718,150 @@ pub fn write_container(
     for &(path, bytes) in payload_entries {
         all.push((path, bytes, true));
     }
-    build_pnk_zip(kit_toml, kit_sig, &all)
+    build_pnk_zip_with_cert(kit_toml, kit_sig, kit_cert, &all)
+}
+
+/// Writes a `.pnk` archive with `kit.toml`, optional `kit.sig`, optional `compat.toml`, and deflated payload files.
+pub fn write_container(
+    kit_toml: &[u8],
+    kit_sig: Option<&[u8]>,
+    compat_toml: Option<&[u8]>,
+    payload_entries: &[(&str, &[u8])],
+) -> Result<Vec<u8>, PnkError> {
+    write_container_with_cert(kit_toml, kit_sig, None, compat_toml, payload_entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_raw_zip_for_test(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+        let mut archive = Vec::new();
+        let mut recs = Vec::new();
+        for &(name, raw, deflate) in entries {
+            let offset = archive.len() as u32;
+            let mut crc_h = Crc32::new();
+            crc_h.update(raw);
+            let crc = crc_h.finalize();
+            let (method, data) = if deflate {
+                (8u16, compress_to_vec(raw, 6))
+            } else {
+                (0u16, raw.to_vec())
+            };
+            let comp = data.len() as u32;
+            let uncomp = raw.len() as u32;
+            let name_b = name.as_bytes();
+            archive.extend_from_slice(b"PK\x03\x04");
+            archive.extend_from_slice(&20u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&method.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&crc.to_le_bytes());
+            archive.extend_from_slice(&comp.to_le_bytes());
+            archive.extend_from_slice(&uncomp.to_le_bytes());
+            archive.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(name_b);
+            archive.extend_from_slice(&data);
+            recs.push((name, method, crc, comp, uncomp, offset));
+        }
+        let cd_offset = archive.len() as u32;
+        for (name, method, crc, comp, uncomp, offset) in &recs {
+            let name_b = name.as_bytes();
+            archive.extend_from_slice(b"PK\x01\x02");
+            archive.extend_from_slice(&20u16.to_le_bytes());
+            archive.extend_from_slice(&20u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&method.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&crc.to_le_bytes());
+            archive.extend_from_slice(&comp.to_le_bytes());
+            archive.extend_from_slice(&uncomp.to_le_bytes());
+            archive.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u32.to_le_bytes());
+            archive.extend_from_slice(&offset.to_le_bytes());
+            archive.extend_from_slice(name_b);
+        }
+        let cd_size = (archive.len() as u32) - cd_offset;
+        let count = recs.len() as u16;
+        archive.extend_from_slice(b"PK\x05\x06");
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&count.to_le_bytes());
+        archive.extend_from_slice(&count.to_le_bytes());
+        archive.extend_from_slice(&cd_size.to_le_bytes());
+        archive.extend_from_slice(&cd_offset.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive
+    }
+
+    #[test]
+    fn kit_cert_container_ordering_offsets_and_digest_exclusion() {
+        let kit_toml = b"format = \"pnk/1\"\n";
+        let kit_sig = b"# mncf-signature: ed25519 0123456789abcdef AAAA\n";
+        let kit_cert = b"format = \"pnk-cert/1\"\n";
+        let payload = [("profile/runtime.toml", b"format = \"pnk-runtime/1\"\n".as_slice(), true)];
+
+        // Valid archive with kit.toml -> kit.sig -> kit.cert
+        let archive = build_pnk_zip_with_cert(kit_toml, Some(kit_sig), Some(kit_cert), &payload).unwrap();
+        let opened = open_container(&archive).unwrap();
+        assert_eq!(opened.kit_sig(), Some(kit_sig.as_slice()));
+        assert_eq!(opened.kit_cert(), Some(kit_cert.as_slice()));
+
+        // kit.cert is excluded from module_digests() and canonical_tree_digest()
+        let tree = canonical_tree_digest(&[
+            ("kit.toml", kit_toml),
+            ("kit.sig", kit_sig),
+            ("kit.cert", kit_cert),
+            ("profile/runtime.toml", payload[0].1),
+        ])
+        .unwrap();
+        assert_eq!(opened.module_digests().unwrap(), tree);
+
+        // Writer rejects kit.cert without kit.sig
+        let err_no_sig = build_pnk_zip_with_cert(kit_toml, None, Some(kit_cert), &payload).unwrap_err();
+        assert_eq!(err_no_sig.code, "zip");
+
+        // Reader rejects kit.cert without kit.sig (e.g. if placed at index 1)
+        let bad_order = build_raw_zip_for_test(&[("kit.toml", kit_toml, false), ("kit.cert", kit_cert, false)]);
+        assert_eq!(open_container(&bad_order).unwrap_err().code, "zip");
+
+        // Reader rejects kit.cert if placed after payload (wrong index)
+        let bad_pos = build_raw_zip_for_test(&[
+            ("kit.toml", kit_toml, false),
+            ("kit.sig", kit_sig, false),
+            ("profile/runtime.toml", payload[0].1, true),
+            ("kit.cert", kit_cert, false),
+        ]);
+        assert_eq!(open_container(&bad_pos).unwrap_err().code, "zip");
+
+        // Reader rejects deflated kit.cert
+        let bad_deflate = build_raw_zip_for_test(&[
+            ("kit.toml", kit_toml, false),
+            ("kit.sig", kit_sig, false),
+            ("kit.cert", kit_cert, true),
+        ]);
+        assert_eq!(open_container(&bad_deflate).unwrap_err().code, "zip");
+
+        // Reader rejects non-contiguous local_offset for kit.cert (gap between kit.sig and kit.cert)
+        let mut gapped = archive.clone();
+        let eocd = find_eocd(&gapped).unwrap();
+        let cd_off = le_u32(&gapped, eocd + 16).unwrap() as usize;
+        let mut pos = cd_off;
+        for _ in 0..2 {
+            let nl = le_u16(&gapped, pos + 28).unwrap() as usize;
+            let el = le_u16(&gapped, pos + 30).unwrap() as usize;
+            let cl = le_u16(&gapped, pos + 32).unwrap() as usize;
+            pos += 46 + nl + el + cl;
+        }
+        let orig_off = le_u32(&gapped, pos + 42).unwrap();
+        gapped[pos + 42..pos + 46].copy_from_slice(&(orig_off + 1).to_le_bytes());
+        assert_eq!(open_container(&gapped).unwrap_err().code, "zip");
+    }
 }

@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use ed25519_dalek::SigningKey;
 use pnk::load;
 use pnk_format::{
-    BaselineCompatibility, BaselineWindow, BuildStatus, Capabilities, CapabilityGateState, KitManifest, SignatureState,
-    TrustPolicy, TrustTier, UpdateImpact, build_pnk_zip, canonical_module_digest, canonical_tree_digest,
-    evaluate_capabilities, is_forbidden_entry, key_id_hex, parse_compat_report, sign_kit_toml, validate_zero_game_data,
-    verify_kit_signature, write_container,
+    BaselineCompatibility, BaselineWindow, BuildStatus, Capabilities, CapabilityGateState, DelegationRole, KitManifest,
+    SignatureState, TrustPolicy, TrustTier, UpdateImpact, build_pnk_zip, build_pnk_zip_with_cert,
+    canonical_module_digest, canonical_tree_digest, evaluate_capabilities, is_forbidden_entry, key_id_hex,
+    parse_compat_report, sign_kit_cert, sign_kit_toml, validate_zero_game_data, verify_kit_signature, write_container,
+    write_container_with_cert,
 };
 use pnk_patchops::{AnchorKind, PatchSite, parse_patches, parse_patches_with_capabilities};
 use pnk_profile::{BuildMatchKind, compile_profile_bin, verify_profile_bin};
@@ -17,6 +18,24 @@ fn build_sample_kit(
     caps_toml: &str,
     extra_entries: &[(&str, &[u8], bool)],
     signing_seed: Option<&[u8; 32]>,
+) -> Vec<u8> {
+    build_sample_kit_with_cert(
+        engine_baseline,
+        holds_toml,
+        caps_toml,
+        extra_entries,
+        signing_seed,
+        None,
+    )
+}
+
+fn build_sample_kit_with_cert(
+    engine_baseline: u32,
+    holds_toml: &str,
+    caps_toml: &str,
+    extra_entries: &[(&str, &[u8], bool)],
+    signing_seed: Option<&[u8; 32]>,
+    kit_cert: Option<&[u8]>,
 ) -> Vec<u8> {
     let profile_bytes =
         b"format = \"pnk-runtime/1\"\n[engine]\nfamily = \"nintendo_sead\"\npreset = \"nintendo_sead_v1\"\n";
@@ -90,7 +109,7 @@ fn build_sample_kit(
     ];
     payload.extend_from_slice(extra_entries);
 
-    build_pnk_zip(kit_toml.as_bytes(), sig_storage.as_deref(), &payload).unwrap()
+    build_pnk_zip_with_cert(kit_toml.as_bytes(), sig_storage.as_deref(), kit_cert, &payload).unwrap()
 }
 
 #[test]
@@ -192,8 +211,8 @@ fn rejects_revoked_signer_and_unlisted_archive_payload() {
 
     let policy = TrustPolicy {
         official_keys: HashMap::from([(kid.clone(), vk_bytes)]),
-        trusted_creator_keys: HashMap::new(),
         revoked_key_ids: HashSet::from([kid]),
+        ..TrustPolicy::default()
     };
     let err = load(&zip_bytes, &policy).expect_err("revoked key must fail");
     assert_eq!(err.code, "revoked");
@@ -227,9 +246,8 @@ fn p0_6_security_and_trust_matrix_checks() {
     let vk_creator = sk_creator.verifying_key().to_bytes();
     let kid_creator = key_id_hex(&vk_creator);
     let creator_policy = TrustPolicy {
-        official_keys: HashMap::new(),
         trusted_creator_keys: HashMap::from([(kid_creator, vk_creator)]),
-        revoked_key_ids: HashSet::new(),
+        ..TrustPolicy::default()
     };
     let caps_readers = "runtime_tuning = true\ntyped_patches = true\ncustom_readers = true\n";
     let zip_wasm = build_sample_kit(
@@ -336,9 +354,8 @@ fn zero_game_data_rejects_write_and_full_kit_loads_runtime_patches_anchors_and_d
     let seed = [21u8; 32];
     let vk = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
     let policy = TrustPolicy {
-        official_keys: HashMap::new(),
         trusted_creator_keys: HashMap::from([(key_id_hex(&vk), vk)]),
-        revoked_key_ids: HashSet::new(),
+        ..TrustPolicy::default()
     };
 
     let anchors = b"format = \"pnk-anchors/1\"\n[[anchor]]\nname = \"hud.draw\"\nkind = \"code_hook\"\nsite = \"0x1200\"\nexpect = \"E0 03 1F AA\"\npattern = \"E0 03 1F AA ?? ?? ?? 94\"\n";
@@ -406,4 +423,122 @@ fn zero_game_data_rejects_write_and_full_kit_loads_runtime_patches_anchors_and_d
     m_code.modules.get_mut("profile").unwrap().sha256 = "d".repeat(64);
     m_code.modules.get_mut("profile").unwrap().code_sha256 = Some("2".repeat(64));
     assert_eq!(pnk_format::diff_impact(&m_play_only_next, &m_code), UpdateImpact::Code);
+}
+
+#[test]
+fn two_level_pki_root_to_delegated_key_kit_cert_verification() {
+    let root_seed = [31u8; 32];
+    let root_vk = SigningKey::from_bytes(&root_seed).verifying_key().to_bytes();
+    let root_kid = key_id_hex(&root_vk);
+
+    let del_seed = [32u8; 32];
+    let del_vk = SigningKey::from_bytes(&del_seed).verifying_key().to_bytes();
+    let del_kid = key_id_hex(&del_vk);
+
+    let cert_bytes = sign_kit_cert(
+        &root_seed,
+        &del_vk,
+        DelegationRole::OfficialCatalog,
+        &["0100000000010000"],
+        Some("2026-01-01"),
+        Some("2026-12-31"),
+    )
+    .unwrap();
+
+    let caps = "runtime_tuning = true\ntyped_patches = true\nraw_code_cuts = true\n";
+    let zip_bytes = build_sample_kit_with_cert(14, "", caps, &[], Some(&del_seed), Some(&cert_bytes));
+
+    let valid_policy = TrustPolicy {
+        root_keys: HashMap::from([(root_kid.clone(), root_vk)]),
+        now_utc_date: Some("2026-06-15".to_string()),
+        ..TrustPolicy::default()
+    };
+
+    // 1. Offline Root -> kit.cert -> Delegated key kit.sig -> TrustTier::Official
+    let kit = load(&zip_bytes, &valid_policy).expect("valid delegated kit should load as Official");
+    assert_eq!(kit.verification.state, SignatureState::Verified);
+    assert_eq!(kit.verification.tier, TrustTier::Official);
+    assert_eq!(kit.verification.verified_key_ids, vec![del_kid.clone()]);
+    assert_eq!(kit.verification.delegated_by_root.as_deref(), Some(root_kid.as_str()));
+    assert_eq!(kit.verification.delegation_role.as_deref(), Some("official_catalog"));
+    assert!(kit.capability_policy.allow_raw_code_cuts);
+
+    // 2. Unknown root leaves kit unpromoted (LocalUnsigned / UnknownKey)
+    let unknown_root_kit = load(&zip_bytes, &TrustPolicy::default()).expect("unknown root should not error");
+    assert_eq!(unknown_root_kit.verification.state, SignatureState::UnknownKey);
+    assert_eq!(unknown_root_kit.verification.tier, TrustTier::LocalUnsigned);
+    assert!(unknown_root_kit.verification.delegated_by_root.is_none());
+
+    // 3. Tampered kit.cert is rejected
+    let mut tampered_cert = cert_bytes.clone();
+    let idx = tampered_cert.iter().position(|&b| b == b'o').unwrap();
+    tampered_cert[idx] = b'O';
+    let tampered_zip = build_sample_kit_with_cert(14, "", caps, &[], Some(&del_seed), Some(&tampered_cert));
+    let err_tampered = load(&tampered_zip, &valid_policy).unwrap_err();
+    assert!(err_tampered.code == "signature" || err_tampered.code == "format");
+
+    // 4. Not-yet-valid and expired kit.cert are rejected
+    let early_policy = TrustPolicy {
+        now_utc_date: Some("2025-12-31".to_string()),
+        ..valid_policy.clone()
+    };
+    assert_eq!(load(&zip_bytes, &early_policy).unwrap_err().code, "expired");
+
+    let expired_policy = TrustPolicy {
+        now_utc_date: Some("2027-01-01".to_string()),
+        ..valid_policy.clone()
+    };
+    assert_eq!(load(&zip_bytes, &expired_policy).unwrap_err().code, "expired");
+
+    // 5. Out-of-scope title_id is rejected
+    let wrong_scope_cert = sign_kit_cert(
+        &root_seed,
+        &del_vk,
+        DelegationRole::TrustedCi,
+        &["0100000000099999"],
+        None,
+        None,
+    )
+    .unwrap();
+    let wrong_scope_zip = build_sample_kit_with_cert(14, "", caps, &[], Some(&del_seed), Some(&wrong_scope_cert));
+    assert_eq!(load(&wrong_scope_zip, &valid_policy).unwrap_err().code, "scope");
+
+    // 6. Revoked delegated key is rejected
+    let rev_del_policy = TrustPolicy {
+        revoked_key_ids: HashSet::from([del_kid]),
+        ..valid_policy.clone()
+    };
+    assert_eq!(load(&zip_bytes, &rev_del_policy).unwrap_err().code, "revoked");
+
+    // 7. Revoked root key is rejected
+    let rev_root_policy = TrustPolicy {
+        revoked_key_ids: HashSet::from([root_kid]),
+        ..valid_policy
+    };
+    assert_eq!(load(&zip_bytes, &rev_root_policy).unwrap_err().code, "revoked");
+
+    // 8. write_container_with_cert produces valid kit.cert container
+    let tree = canonical_tree_digest(&[("profile/runtime.toml", b"format = \"pnk-runtime/1\"\n")]).unwrap();
+    let minimal_toml = format!(
+        "format = \"pnk/1\"\nid = \"peanuts/0100000000010000\"\ntitle_id = \"0100000000010000\"\n\
+         name = \"Minimal\"\nversion = \"1.0.0\"\n[abi]\ncore_api = 2\nmin_app = \"0.3.0\"\n\
+         profile_schema = 8\nshader_chain = 2\n[game]\nprogram_id = \"0100000000010000\"\nengine = \"custom\"\n\
+         [capabilities]\n[modules]\nprofile = {{ sha256 = \"{}\", impact = \"play\" }}\n",
+        tree["profile"]
+    );
+    let min_sig = sign_kit_toml(&del_seed, minimal_toml.as_bytes());
+    let min_zip = write_container_with_cert(
+        minimal_toml.as_bytes(),
+        Some(&min_sig),
+        Some(&cert_bytes),
+        None,
+        &[("profile/runtime.toml", b"format = \"pnk-runtime/1\"\n")],
+    )
+    .unwrap();
+    let min_policy = TrustPolicy {
+        root_keys: HashMap::from([(key_id_hex(&root_vk), root_vk)]),
+        ..TrustPolicy::default()
+    };
+    let min_kit = load(&min_zip, &min_policy).unwrap();
+    assert_eq!(min_kit.verification.tier, TrustTier::Official);
 }

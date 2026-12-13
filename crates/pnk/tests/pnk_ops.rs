@@ -1,12 +1,14 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::SigningKey;
 use pnk::{compile_profile_file, diff_kit_impact_files, error_json, install_kit_file, probe_kit_file, to_json_string};
 use pnk_format::{
-    BaselineWindow, PnkError, TrustPolicy, canonical_tree_digest, key_id_hex, sign_kit_toml, write_container,
+    BaselineWindow, DelegationRole, PnkError, TrustPolicy, canonical_tree_digest, key_id_hex, sign_kit_cert,
+    sign_kit_toml, sign_signed_toml, write_container, write_container_with_cert,
 };
 use pnk_profile::verify_profile_bin;
 
@@ -76,8 +78,7 @@ fn probe_install_compile_and_diff_impact_end_to_end() {
     let kid = key_id_hex(&vk);
     let policy_official = TrustPolicy {
         official_keys: HashMap::from([(kid, vk)]),
-        trusted_creator_keys: HashMap::new(),
-        revoked_key_ids: HashSet::new(),
+        ..TrustPolicy::default()
     };
 
     let (pnk_v1, _) = make_kit_archive("1.0.0", 14, false, Some(&seed));
@@ -170,4 +171,137 @@ fn error_json_formats_code_cleanly() {
     let err = PnkError::new("forbidden", "no keys");
     let j = error_json(&err);
     assert_eq!(j, "{\"ok\":false,\"code\":\"forbidden\",\"error\":\"no keys\"}");
+}
+
+#[test]
+fn probe_kit_reports_delegated_root_and_role() {
+    let dir = temp_dir("delegated-probe");
+    let root_seed = [41u8; 32];
+    let root_vk = SigningKey::from_bytes(&root_seed).verifying_key().to_bytes();
+    let root_kid = key_id_hex(&root_vk);
+
+    let del_seed = [42u8; 32];
+    let del_vk = SigningKey::from_bytes(&del_seed).verifying_key().to_bytes();
+    let cert = sign_kit_cert(
+        &root_seed,
+        &del_vk,
+        DelegationRole::TrustedCi,
+        &["010000000000BEEF"],
+        Some("2026-01-01"),
+        Some("2026-12-31"),
+    )
+    .unwrap();
+
+    let runtime = b"format = \"pnk-runtime/1\"\n[engine]\nfamily = \"nintendo_sead\"\npreset = \"nintendo_sead_v1\"\n";
+    let digests = canonical_tree_digest(&[("profile/runtime.toml", runtime)]).unwrap();
+    let kit_toml = format!(
+        "format = \"pnk/1\"\n\
+         id = \"peanuts/010000000000beef\"\n\
+         title_id = \"010000000000BEEF\"\n\
+         name = \"Delegated Probe Game\"\n\
+         version = \"1.0.0\"\n\
+         [abi]\n\
+         core_api = 2\n\
+         min_app = \"0.3.0\"\n\
+         profile_schema = 8\n\
+         shader_chain = 2\n\
+         engine_baseline = 14\n\
+         [game]\n\
+         program_id = \"010000000000BEEF\"\n\
+         engine = \"nintendo\"\n\
+         [capabilities]\n\
+         runtime_tuning = true\n\
+         [modules]\n\
+         profile = {{ sha256 = \"{}\", impact = \"play\" }}\n",
+        digests["profile"]
+    );
+    let sig = sign_kit_toml(&del_seed, kit_toml.as_bytes());
+    let zip = write_container_with_cert(
+        kit_toml.as_bytes(),
+        Some(&sig),
+        Some(&cert),
+        None,
+        &[("profile/runtime.toml", runtime)],
+    )
+    .unwrap();
+    let path = dir.join("delegated.pnk");
+    fs::write(&path, &zip).unwrap();
+
+    let policy = TrustPolicy {
+        root_keys: HashMap::from([(root_kid.clone(), root_vk)]),
+        now_utc_date: Some("2026-06-01".to_string()),
+        ..TrustPolicy::default()
+    };
+    let probed = probe_kit_file(&path, &policy, None).unwrap();
+    assert_eq!(probed.tier, "official");
+    assert_eq!(probed.tier_level, 0);
+    assert_eq!(probed.delegated_by_root.as_deref(), Some(root_kid.as_str()));
+    assert_eq!(probed.delegation_role.as_deref(), Some("trusted_ci"));
+    let json = to_json_string(&probed).unwrap();
+    assert!(json.contains("\"delegation_role\":\"trusted_ci\""));
+
+    // Also exercise pnk-check CLI subcommands: probe --root-key --date, verify-cert, verify-delegations, verify-revocations
+    let bin = env!("CARGO_BIN_EXE_pnk-check");
+    let root_hex = root_vk.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let del_hex = del_vk.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let del_kid = key_id_hex(&del_vk);
+
+    let out_probe = Command::new(bin)
+        .args([
+            "probe",
+            path.to_str().unwrap(),
+            "--root-key",
+            &root_hex,
+            "--date",
+            "2026-06-01",
+        ])
+        .output()
+        .unwrap();
+    assert!(out_probe.status.success(), "{:?}", out_probe);
+    let probe_stdout = String::from_utf8(out_probe.stdout).unwrap();
+    assert!(probe_stdout.contains("\"tier\":\"official\""));
+    assert!(probe_stdout.contains("\"delegation_role\":\"trusted_ci\""));
+
+    let cert_path = dir.join("kit.cert");
+    fs::write(&cert_path, &cert).unwrap();
+    let out_cert = Command::new(bin)
+        .args(["verify-cert", cert_path.to_str().unwrap(), &root_hex])
+        .output()
+        .unwrap();
+    assert!(out_cert.status.success(), "{:?}", out_cert);
+    assert!(String::from_utf8(out_cert.stdout).unwrap().contains(&del_kid));
+
+    let del_body = format!(
+        "format = \"pnk-delegations/1\"\n\n[[delegations]]\nkey_id = \"{del_kid}\"\npubkey = \"{del_hex}\"\nrole = \"trusted_ci\"\nscope_title_ids = [\"010000000000BEEF\"]\n"
+    );
+    let del_signed = sign_signed_toml(&root_seed, del_body.as_bytes()).unwrap();
+    let del_path = dir.join("delegations.toml");
+    fs::write(&del_path, &del_signed).unwrap();
+    let root_toml_path = dir.join("root-keys.toml");
+    fs::write(&root_toml_path, format!("root_keys = [\"{root_hex}\"]\n")).unwrap();
+    let out_del = Command::new(bin)
+        .args([
+            "verify-delegations",
+            del_path.to_str().unwrap(),
+            root_toml_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out_del.status.success(), "{:?}", out_del);
+    assert!(String::from_utf8(out_del.stdout).unwrap().contains("\"count\":1"));
+
+    let rev_body = format!(
+        "format = \"pnk-revocations/1\"\n\n[[revocations]]\nkey_id = \"{del_kid}\"\nrevoked_on = \"2026-07-01\"\nreason = \"test\"\n"
+    );
+    let rev_signed = sign_signed_toml(&root_seed, rev_body.as_bytes()).unwrap();
+    let rev_path = dir.join("revocations.toml");
+    fs::write(&rev_path, &rev_signed).unwrap();
+    let out_rev = Command::new(bin)
+        .args(["verify-revocations", rev_path.to_str().unwrap(), &root_hex])
+        .output()
+        .unwrap();
+    assert!(out_rev.status.success(), "{:?}", out_rev);
+    assert!(String::from_utf8(out_rev.stdout).unwrap().contains(&del_kid));
+
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -66,6 +66,8 @@ pub struct ProbeKitResult {
     pub tier: String,
     pub tier_level: u8,
     pub verified_key_ids: Vec<String>,
+    pub delegated_by_root: Option<String>,
+    pub delegation_role: Option<String>,
     pub capabilities: CapabilitySummaryDto,
     pub modules: BTreeMap<String, ModuleDigestDto>,
     pub compat_status: Option<String>,
@@ -290,6 +292,8 @@ pub fn probe_kit_bytes(
         tier: tier.to_string(),
         tier_level,
         verified_key_ids: kit.verification.verified_key_ids,
+        delegated_by_root: kit.verification.delegated_by_root,
+        delegation_role: kit.verification.delegation_role,
         capabilities,
         modules,
         compat_status: kit

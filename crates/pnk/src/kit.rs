@@ -4,7 +4,7 @@
 use pnk_format::{
     CapabilityDecision, CompatReport, KitDiff, KitManifest, KitVerification, PnkContainer, PnkError, TrustPolicy,
     TrustTier, diff_kits, evaluate_capabilities, open_container, parse_compat_report, parse_kit_manifest,
-    verify_kit_signature,
+    verify_kit_signature_with_cert,
 };
 use pnk_patchops::{AnchorsManifest, PatchManifest, parse_anchors_with_capabilities, parse_patches_with_capabilities};
 use pnk_profile::{ResolvedBuild, RuntimeProfile, parse_runtime_toml, resolve_build_in};
@@ -112,7 +112,14 @@ fn enforce_module_capabilities(
 pub fn load(data: &[u8], policy: &TrustPolicy) -> Result<PnkKit, PnkError> {
     let container = open_container(data)?;
     let manifest = parse_kit_manifest(container.kit_toml())?;
-    let verification = verify_kit_signature(container.kit_toml(), container.kit_sig(), &manifest.signers, policy)?;
+    let verification = verify_kit_signature_with_cert(
+        container.kit_toml(),
+        container.kit_sig(),
+        container.kit_cert(),
+        &manifest.title_id,
+        &manifest.signers,
+        policy,
+    )?;
     verify_modules(&container, &manifest)?;
     enforce_module_capabilities(&container, &manifest, verification.tier)?;
 
