@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 davdxpx
+
 //! Unified top-level facade for `.pnk` v1 containers, verification, patch operations, anchors, and runtime profiles.
 
 #![deny(unsafe_code)]
