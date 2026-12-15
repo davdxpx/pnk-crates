@@ -5,9 +5,14 @@
 
 #![deny(unsafe_code)]
 
+pub mod feed;
 pub mod kit;
 pub mod ops;
 
+pub use feed::{
+    FeedAction, FeedActionKind, FeedEvaluationReport, FeedVerificationResult, InstalledKitState, PnkFeedEntry,
+    PnkFeedManifest, filter_and_diff_feed, verify_and_filter_feed, verify_and_filter_feed_json, verify_feed_signature,
+};
 pub use kit::{PnkKit, load};
 pub use ops::{
     CapabilitySummaryDto, CompileProfileResult, DiffKitImpactResult, EngineHoldDto, InstallKitResult, ModuleChangeDto,
