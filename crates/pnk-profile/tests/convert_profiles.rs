@@ -27,6 +27,17 @@ fn converts_synthetic_game_tsv_and_compiles_profile_bin() {
 }
 
 #[test]
+fn depth_split_after_is_a_shader_key() {
+    let tsv = b"title_id\t010000000000BEEF\n\
+        program_id\t010000000000BEEF\n\
+        name\tSynthetic Game\n\
+        depth_split_after\teb824d256484ca7f\n";
+    let conv = convert_game_tsv("010000000000BEEF", tsv).expect("convert game.tsv with depth_split_after");
+    assert_eq!(conv.shaders.depth_split_after.as_deref(), Some("eb824d256484ca7f"));
+    assert_eq!(conv.bucket_counts[&KeyBucket::Shaders], 1);
+}
+
+#[test]
 fn converts_real_game_tsv_profiles_when_env_set() {
     let Ok(raw_dir) = std::env::var("PEANUTS_GAMES_DIR") else {
         return;

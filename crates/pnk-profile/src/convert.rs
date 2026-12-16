@@ -57,6 +57,8 @@ pub struct ShaderMigrationData {
     pub subgroup_one_lane: Vec<String>,
     pub mesh_prepass_cut: Vec<String>,
     pub mesh_vegetation_cut: Vec<String>,
+    /// Pixel shader key after whose draw a depth-only D16 pass ends where the driver asks for it.
+    pub depth_split_after: Option<String>,
 }
 
 /// Code/display-impact rows separated out of `game.tsv` into `patches.toml` / `display/screen.toml`.
@@ -703,6 +705,10 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
             }
             "mesh_vegetation_cut" => {
                 shaders.mesh_vegetation_cut.push(joined);
+                bump(KeyBucket::Shaders);
+            }
+            "depth_split_after" => {
+                shaders.depth_split_after = Some(first.to_string());
                 bump(KeyBucket::Shaders);
             }
 
