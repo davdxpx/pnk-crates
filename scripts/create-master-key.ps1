@@ -60,12 +60,21 @@ if ($TestPassphraseFile) {
     $testPass = (Get-Content -LiteralPath $TestPassphraseFile -TotalCount 1)
 }
 
-Write-Host '==> Building pnk-keys (release)'
 $targetDir = Join-Path $repo 'target'
-& cargo build --release --locked -p pnk-keys --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $targetDir
-Assert-Exit 'cargo build'
 $exe = Join-Path $targetDir 'release\pnk-keys.exe'
 if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $targetDir 'release/pnk-keys' }
+if (Test-Path -LiteralPath $exe) {
+    Write-Host "==> Using the built pnk-keys ($exe)"
+} else {
+    Write-Host '==> Building pnk-keys (release)'
+    # Call cargo through rustup itself: rustup's cargo.exe is a symbolic link, which a remote (SSH) session cannot start.
+    $rustup = Get-Command rustup -ErrorAction SilentlyContinue
+    if ($rustup) { & $rustup.Source run stable cargo build --release --locked -p pnk-keys --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $targetDir }
+    else { & cargo build --release --locked -p pnk-keys --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $targetDir }
+    Assert-Exit 'cargo build'
+    $exe = Join-Path $targetDir 'release\pnk-keys.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $targetDir 'release/pnk-keys' }
+}
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("pnk-root-" + [guid]::NewGuid().ToString('N'))
 $trust = Join-Path $tmp 'trust'
