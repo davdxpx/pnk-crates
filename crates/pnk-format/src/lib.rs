@@ -16,7 +16,8 @@ pub mod trust;
 pub use container::{
     KNOWN_MODULES, MAX_ARCHIVE_BYTES, MAX_ENTRIES, MAX_MANIFEST_BYTES, MAX_PATH_BYTES, MAX_UNPACKED_BYTES,
     PnkContainer, build_pnk_zip, build_pnk_zip_with_cert, canonical_module_digest, canonical_tree_digest,
-    open_container, sha256_bytes, sha256_hex, write_container, write_container_with_cert,
+    is_compat_file, module_for_path, open_container, sha256_bytes, sha256_hex, write_container,
+    write_container_with_cert,
 };
 pub use delegation::{
     DelegationEntry, DelegationRole, DelegationsDoc, KitCert, RevocationEntry, RevocationsDoc, check_date_window,

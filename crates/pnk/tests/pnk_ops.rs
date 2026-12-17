@@ -352,3 +352,47 @@ fn probe_kit_reports_delegated_root_and_role() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A kit whose `compat` module is the fix table and a SPIR-V module beside it: installed into `compat/` as it is.
+/// A file there that is neither is refused, whatever the kit's tier.
+#[test]
+fn compat_fix_table_installs_beside_its_modules() {
+    let table: &[u8] = b"id\tmatch\teffect\tvalue\tevidence\tadded\treview\twhy\n";
+    let runtime: &[u8] =
+        b"format = \"pnk-runtime/1\"\n[engine]\nfamily = \"nintendo_sead\"\npreset = \"nintendo_sead_v1\"\n\
+        [metadata]\ntitle_id = \"010000000000BEEF\"\nbaseline = 0\n";
+    let make = |extra: (&'static str, &'static [u8])| {
+        let entries: Vec<(&str, &[u8])> = vec![("profile/runtime.toml", runtime), ("compat/compat.tsv", table), extra];
+        // a file outside the compat module's names has no module digest: the digest of the others, the archive is refused anyway
+        let digests = canonical_tree_digest(&entries)
+            .or_else(|_| canonical_tree_digest(&entries[..2]))
+            .unwrap();
+        let kit_toml = format!(
+            "format = \"pnk/1\"\nid = \"peanuts/010000000000beef\"\ntitle_id = \"010000000000BEEF\"\nname = \"Compat Test\"\n\
+             version = \"1.0.0\"\n[abi]\ncore_api = 2\nmin_app = \"0.3.0\"\nprofile_schema = 8\nshader_chain = 2\n\
+             [game]\nprogram_id = \"010000000000BEEF\"\nengine = \"nintendo\"\n[capabilities]\nruntime_tuning = true\n[modules]\n\
+             profile = {{ sha256 = \"{}\", impact = \"play\" }}\ncompat = {{ sha256 = \"{}\", impact = \"play\" }}\n",
+            digests["profile"], digests["compat"]
+        );
+        write_container(kit_toml.as_bytes(), None, None, &entries)
+    };
+    let dir = temp_dir("compat");
+    let pnk = dir.join("compat.pnk");
+    fs::write(&pnk, make(("compat/noise.spv", &[0x03, 0x02, 0x23, 0x07])).unwrap()).unwrap();
+    let dest = dir.join("installed");
+    install_kit_file(&pnk, &dest, &TrustPolicy::default(), true).unwrap();
+    assert_eq!(fs::read(dest.join("compat/compat.tsv")).unwrap(), table);
+    assert!(dest.join("compat/noise.spv").is_file());
+
+    let refused = match make(("compat/notes.txt", b"not a fix")) {
+        Err(e) => e,
+        Ok(bytes) => {
+            let bad = dir.join("bad.pnk");
+            fs::write(&bad, bytes).unwrap();
+            install_kit_file(&bad, &dir.join("bad"), &TrustPolicy::default(), true).unwrap_err()
+        }
+    };
+    assert_eq!(refused.code, "path", "{refused:?}");
+    assert!(!dir.join("bad").exists());
+    let _ = fs::remove_dir_all(&dir);
+}

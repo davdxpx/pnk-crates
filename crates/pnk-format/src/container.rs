@@ -40,6 +40,7 @@ pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
 }
 
 /// Maps an archive file path (other than `kit.toml`, `kit.sig`, and `kit.cert`) to its owning module name.
+/// The `compat` module is `compat.toml` and the fix table's folder (`compat/`, see [`is_compat_file`]).
 pub fn module_for_path(path: &str) -> Option<&'static str> {
     if path == "compat.toml" {
         return Some("compat");
@@ -48,7 +49,21 @@ pub fn module_for_path(path: &str) -> Option<&'static str> {
     if rest.is_empty() {
         return None;
     }
+    if head == "compat" {
+        return is_compat_file(rest).then_some("compat");
+    }
     KNOWN_MODULES.iter().copied().find(|&m| m != "compat" && m == head)
+}
+
+/// A file of the fix table's folder `compat/`: the table `compat.tsv`, or a SPIR-V module its `spv_replace` rows name
+/// (`<name>.spv`, the name of ASCII letters, digits, `.`, `_` and `-`, as the core's reader takes them). Nothing else,
+/// and no subfolder: the core looks for the modules beside the table.
+pub fn is_compat_file(name: &str) -> bool {
+    if name == "compat.tsv" {
+        return true;
+    }
+    name.strip_suffix(".spv")
+        .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
 }
 
 /// Validates a `.pnk` archive entry path (forbids traversal, backslashes, leading slashes, control chars).
@@ -737,6 +752,24 @@ pub fn write_container(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compat_folder_holds_the_fix_table_and_its_modules_only() {
+        assert_eq!(module_for_path("compat.toml"), Some("compat"));
+        assert_eq!(module_for_path("compat/compat.tsv"), Some("compat"));
+        assert_eq!(module_for_path("compat/noise-fix_1.spv"), Some("compat"));
+        for path in [
+            "compat/notes.txt",
+            "compat/a/b.spv",
+            "compat/.spv",
+            "compat/x y.spv",
+            "compat/compat.tsv/x",
+            "compat/",
+        ] {
+            assert_eq!(module_for_path(path), None, "{path}");
+        }
+        assert_eq!(module_for_path("profile/game.tsv"), Some("profile"));
+    }
 
     fn build_raw_zip_for_test(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         let mut archive = Vec::new();
