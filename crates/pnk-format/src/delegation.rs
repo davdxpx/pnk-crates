@@ -223,7 +223,8 @@ fn parse_serial(t: &TomlTable, context: &str) -> Result<u64, PnkError> {
 }
 
 /// Accepts a newly read `delegations.toml` / `revocations.toml` only if its `serial` is not lower than the
-/// highest serial the reader has stored, so an older validly signed document cannot be replayed.
+/// highest serial the reader has stored, so an older validly signed document cannot be replayed. Equal serials
+/// pass (idempotent re-reads); two different documents with the same serial are not detected.
 pub fn check_serial_not_rolled_back(serial: u64, highest_seen: u64, what: &str) -> Result<(), PnkError> {
     if serial < highest_seen {
         return Err(PnkError::new(
@@ -974,6 +975,17 @@ mod tests {
                 .unwrap_err()
                 .code,
             "schema:delegations.toml.serial"
+        );
+
+        // The serial is covered by the root signature.
+        let s = String::from_utf8(signed.clone())
+            .unwrap()
+            .replacen("serial = 3", "serial = 9", 1);
+        assert_eq!(
+            parse_and_verify_revocations(s.as_bytes(), &root_keys, &HashSet::new())
+                .unwrap_err()
+                .code,
+            "signature"
         );
 
         // Readers refuse a document older than the highest serial they stored.

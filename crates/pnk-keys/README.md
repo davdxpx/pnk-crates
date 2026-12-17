@@ -49,6 +49,10 @@ limited to some titles is only widened to all titles with `--all-titles`; withou
 accepted per document and check new downloads with `pnk_format::check_serial_not_rolled_back`, so an older
 validly signed document (for example one from before a revocation) cannot be replayed.
 
+Known limit: the writer trusts the serial in the trust folder. Restoring an older `public/` (or deleting a
+document) restarts from that serial, and readers that already stored a higher one will reject the new
+documents. Keep the trust folder under version control and never roll `public/` back.
+
 ## Key file `pnk-key/1`
 
 UTF-8 LF TOML with `name`, `kind` (`root` or `signing`), `key_id`, `pubkey` (base64), `created`, Argon2id

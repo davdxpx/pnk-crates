@@ -362,6 +362,12 @@ fn replacing_a_scoped_delegation_needs_all_titles_and_serials_only_grow() {
     let revs =
         parse_and_verify_revocations(&fs::read(td.public(REVOCATIONS)).unwrap(), &roots, &HashSet::new()).unwrap();
     assert_eq!((revs.serial, del_doc().serial), (1, 3));
+    // Revoking a key without a delegation only bumps the revocation serial.
+    let maint_kid = td.load_key("maint").unwrap().key_id;
+    td.revoke("root", PASS, &maint_kid, None, TODAY).unwrap();
+    let revs =
+        parse_and_verify_revocations(&fs::read(td.public(REVOCATIONS)).unwrap(), &roots, &HashSet::new()).unwrap();
+    assert_eq!((revs.serial, del_doc().serial), (2, 3));
     assert!(td.list(TODAY).unwrap().contains("Delegations (serial 3)"));
 
     // A reader that stored serial 3 refuses the replayed serial-2 document.
