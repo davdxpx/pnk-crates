@@ -10,6 +10,7 @@ Copyright (C) 2026 davdxpx. Licensed under `GPL-3.0-only` (see [LICENSE](LICENSE
 - `crates/pnk-patchops`: typed patch operations (`patch-ops/1`), capability-gated raw code cuts, and named anchors (`pnk-anchors/1`).
 - `crates/pnk-profile`: `pnk-runtime/1` configuration parser/serializer, lossless `game.tsv` converter, `profile.bin` compiler/verifier, and multi-build shader resolver.
 - `crates/pnk`: unified top-level `.pnk` v1 loader (`pnk::load`, `PnkKit`), high-level FFI/CLI entry points (`pnk::ops`: `probe_kit_*`, `install_kit_file`, `compile_profile_file`, `diff_kit_impact_files`), and the `pnk-check` CLI binary.
+- `crates/pnk-keys`: `pnk-keys` CLI for encrypted Ed25519 keys and the root-signed `delegations.toml`, `revocations.toml` and `kit.cert` documents, plus `scripts/create-master-key.ps1` / `.sh` for the one-time offline root key.
 
 ## Verification
 

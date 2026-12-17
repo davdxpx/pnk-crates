@@ -5,6 +5,7 @@ members = [
     "crates/pnk-patchops",
     "crates/pnk-profile",
     "crates/pnk",
+    "crates/pnk-keys",
 ]
 
 [workspace.package]

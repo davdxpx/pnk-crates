@@ -1,0 +1,27 @@
+[package]
+name = "pnk-keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Key and trust management for .pnk build kits: encrypted Ed25519 keys, delegations, revocations, and kit certificates"
+
+[dependencies]
+pnk-format = { path = "../pnk-format" }
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+base64.workspace = true
+chacha20poly1305 = "0.10"
+clap = { version = "4.5", features = ["derive"] }
+ed25519-dalek = { workspace = true, features = ["zeroize"] }
+rpassword = "7"
+toml.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "pnk-keys"
+path = "src/main.rs"
