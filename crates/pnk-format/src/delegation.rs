@@ -62,6 +62,8 @@ pub struct DelegationEntry {
 pub struct DelegationsDoc {
     pub entries: Vec<DelegationEntry>,
     pub signed_by_root_key_ids: Vec<String>,
+    /// Monotonic document serial for rollback protection; `0` when the field is absent.
+    pub serial: u64,
 }
 
 /// One revoked key record in `revocations.toml` (`pnk-revocations/1`).
@@ -77,6 +79,8 @@ pub struct RevocationEntry {
 pub struct RevocationsDoc {
     pub entries: Vec<RevocationEntry>,
     pub signed_by_root_key_ids: Vec<String>,
+    /// Monotonic document serial for rollback protection; `0` when the field is absent.
+    pub serial: u64,
 }
 
 impl RevocationsDoc {
@@ -205,6 +209,29 @@ fn parse_scope_title_ids(t: &TomlTable, scope: &str) -> Result<Vec<String>, PnkE
         }
     }
     Ok(ids)
+}
+
+fn parse_serial(t: &TomlTable, context: &str) -> Result<u64, PnkError> {
+    match t.get("serial") {
+        None => Ok(0),
+        Some(Value::Integer(i)) if *i >= 0 => Ok(*i as u64),
+        Some(_) => Err(PnkError::new(
+            format!("schema:{context}.serial"),
+            format!("{context}: serial must be a non-negative integer"),
+        )),
+    }
+}
+
+/// Accepts a newly read `delegations.toml` / `revocations.toml` only if its `serial` is not lower than the
+/// highest serial the reader has stored, so an older validly signed document cannot be replayed.
+pub fn check_serial_not_rolled_back(serial: u64, highest_seen: u64, what: &str) -> Result<(), PnkError> {
+    if serial < highest_seen {
+        return Err(PnkError::new(
+            "rollback",
+            format!("{what} serial {serial} is older than the last accepted serial {highest_seen}"),
+        ));
+    }
+    Ok(())
 }
 
 fn parse_key_id_matching_pubkey(
@@ -455,6 +482,7 @@ pub fn parse_and_verify_delegations(
     Ok(DelegationsDoc {
         entries,
         signed_by_root_key_ids: verified_ids,
+        serial: parse_serial(&doc, "delegations.toml")?,
     })
 }
 
@@ -506,6 +534,7 @@ pub fn parse_and_verify_revocations(
     Ok(RevocationsDoc {
         entries,
         signed_by_root_key_ids: verified_ids,
+        serial: parse_serial(&doc, "revocations.toml")?,
     })
 }
 
@@ -679,8 +708,8 @@ fn push_opt(out: &mut String, key: &str, val: Option<&str>) {
 }
 
 /// Formats an unsigned `delegations.toml` (`pnk-delegations/1`) body; sign it with [`sign_signed_toml`].
-pub fn format_delegations_toml(entries: &[DelegationEntry]) -> String {
-    let mut out = String::from("format = \"pnk-delegations/1\"\n");
+pub fn format_delegations_toml(serial: u64, entries: &[DelegationEntry]) -> String {
+    let mut out = format!("format = \"pnk-delegations/1\"\nserial = {serial}\n");
     for e in entries {
         out.push_str(&format!(
             "\n[[delegations]]\nkey_id = {}\npubkey = \"{}\"\nrole = \"{}\"\n",
@@ -700,8 +729,8 @@ pub fn format_delegations_toml(entries: &[DelegationEntry]) -> String {
 }
 
 /// Formats an unsigned `revocations.toml` (`pnk-revocations/1`) body; sign it with [`sign_signed_toml`].
-pub fn format_revocations_toml(entries: &[RevocationEntry]) -> String {
-    let mut out = String::from("format = \"pnk-revocations/1\"\n");
+pub fn format_revocations_toml(serial: u64, entries: &[RevocationEntry]) -> String {
+    let mut out = format!("format = \"pnk-revocations/1\"\nserial = {serial}\n");
     for e in entries {
         out.push_str(&format!("\n[[revocations]]\nkey_id = {}\n", toml_str(&e.key_id)));
         push_opt(&mut out, "revoked_on", e.revoked_on.as_deref());
@@ -901,11 +930,12 @@ mod tests {
                 note: None,
             },
         ];
-        let signed = sign_signed_toml(&root_seed, format_delegations_toml(&entries).as_bytes()).unwrap();
+        let signed = sign_signed_toml(&root_seed, format_delegations_toml(7, &entries).as_bytes()).unwrap();
         let doc = parse_and_verify_delegations(&signed, &root_keys, &HashSet::new()).unwrap();
         assert_eq!(doc.entries, entries);
+        assert_eq!(doc.serial, 7);
 
-        let empty = sign_signed_toml(&root_seed, format_delegations_toml(&[]).as_bytes()).unwrap();
+        let empty = sign_signed_toml(&root_seed, format_delegations_toml(0, &[]).as_bytes()).unwrap();
         assert!(
             parse_and_verify_delegations(&empty, &root_keys, &HashSet::new())
                 .unwrap()
@@ -925,9 +955,34 @@ mod tests {
                 reason: None,
             },
         ];
-        let signed = sign_signed_toml(&root_seed, format_revocations_toml(&revs).as_bytes()).unwrap();
+        let signed = sign_signed_toml(&root_seed, format_revocations_toml(3, &revs).as_bytes()).unwrap();
         let doc = parse_and_verify_revocations(&signed, &root_keys, &HashSet::new()).unwrap();
         assert_eq!(doc.entries, revs);
+        assert_eq!(doc.serial, 3);
+
+        // Older documents without `serial` read as 0; a negative serial is rejected.
+        let legacy = sign_signed_toml(&root_seed, b"format = \"pnk-revocations/1\"\n").unwrap();
+        assert_eq!(
+            parse_and_verify_revocations(&legacy, &root_keys, &HashSet::new())
+                .unwrap()
+                .serial,
+            0
+        );
+        let negative = sign_signed_toml(&root_seed, b"format = \"pnk-delegations/1\"\nserial = -1\n").unwrap();
+        assert_eq!(
+            parse_and_verify_delegations(&negative, &root_keys, &HashSet::new())
+                .unwrap_err()
+                .code,
+            "schema:delegations.toml.serial"
+        );
+
+        // Readers refuse a document older than the highest serial they stored.
+        check_serial_not_rolled_back(3, 3, "revocations.toml").unwrap();
+        check_serial_not_rolled_back(4, 3, "revocations.toml").unwrap();
+        assert_eq!(
+            check_serial_not_rolled_back(2, 3, "revocations.toml").unwrap_err().code,
+            "rollback"
+        );
     }
 
     #[test]

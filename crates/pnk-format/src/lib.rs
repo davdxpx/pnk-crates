@@ -20,8 +20,8 @@ pub use container::{
 };
 pub use delegation::{
     DelegationEntry, DelegationRole, DelegationsDoc, KitCert, RevocationEntry, RevocationsDoc, check_date_window,
-    format_delegations_toml, format_kit_cert_toml, format_revocations_toml, is_valid_utc_date,
-    parse_and_verify_delegations, parse_and_verify_delegations_at, parse_and_verify_kit_cert,
+    check_serial_not_rolled_back, format_delegations_toml, format_kit_cert_toml, format_revocations_toml,
+    is_valid_utc_date, parse_and_verify_delegations, parse_and_verify_delegations_at, parse_and_verify_kit_cert,
     parse_and_verify_revocations, parse_ed25519_pubkey, parse_root_keys_bytes, sign_kit_cert, sign_signed_toml,
     verify_signed_toml,
 };

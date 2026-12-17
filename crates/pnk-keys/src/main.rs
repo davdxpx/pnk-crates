@@ -64,6 +64,9 @@ enum Cmd {
         /// Restrict to a 16-hex-digit title id; repeat for several. Omit for all titles.
         #[arg(long = "title")]
         titles: Vec<String>,
+        /// Allow every title when replacing a delegation that was limited to some titles.
+        #[arg(long, conflicts_with = "titles")]
+        all_titles: bool,
         /// Validity in days from today (default 365).
         #[arg(long, conflicts_with = "until")]
         days: Option<u32>,
@@ -240,6 +243,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             key,
             role,
             titles,
+            all_titles,
             days,
             until,
             note,
@@ -250,8 +254,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 None => add_days(&today, i64::from(days.unwrap_or(365)))?,
             };
             let g = grant(&td, &key, role, titles, until, note)?;
+            for line in td.plan_delegation(&g, all_titles)? {
+                println!("{line}");
+            }
             let pass = ask_existing(&format!("root key '{root}'"))?;
-            let e = td.delegate(&root, &pass, &g, &today)?;
+            let e = td.delegate(&root, &pass, &g, all_titles, &today)?;
             println!(
                 "Delegated {} as {} until {}",
                 e.key_id,

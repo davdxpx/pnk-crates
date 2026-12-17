@@ -23,7 +23,7 @@ trust/
 pnk-keys init <trust-dir>
 pnk-keys root new <trust-dir> [--name peanuts-root]
 pnk-keys key new <trust-dir> --name NAME
-pnk-keys delegate <trust-dir> --root NAME --key NAME_OR_PUBKEY --role ROLE [--title TID ...] [--days N | --until YYYY-MM-DD] [--note TEXT]
+pnk-keys delegate <trust-dir> --root NAME --key NAME_OR_PUBKEY --role ROLE [--title TID ... | --all-titles] [--days N | --until YYYY-MM-DD] [--note TEXT]
 pnk-keys cert <trust-dir> --root NAME --key NAME_OR_PUBKEY --role ROLE [--title TID ...] [--days N] --out kit.cert
 pnk-keys revoke <trust-dir> --root NAME --key-id ID [--reason TEXT]
 pnk-keys list <trust-dir>
@@ -38,6 +38,16 @@ Roles: `official_catalog`, `trusted_ci`, `maintainer`. Delegations and certs sta
 dropped from `root_keys.toml` in a new app build. `verify` exits non-zero on any problem (bad signature,
 expired or revoked-but-delegated entry, unreadable key file) and warns about delegations expiring within
 30 days. `export` runs `verify` first.
+
+Re-delegating a key prints the role, scope and expiry changes before the passphrase prompt. A delegation
+limited to some titles is only widened to all titles with `--all-titles`; without `--title` it is refused.
+
+## Rollback protection
+
+`delegations.toml` and `revocations.toml` carry `serial = N` (absent in older documents, read as 0).
+`pnk-keys` raises each document's serial by one on every write. Readers store the highest serial they
+accepted per document and check new downloads with `pnk_format::check_serial_not_rolled_back`, so an older
+validly signed document (for example one from before a revocation) cannot be replayed.
 
 ## Key file `pnk-key/1`
 

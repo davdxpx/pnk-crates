@@ -24,10 +24,10 @@ use chacha20poly1305::aead::{Aead, KeyInit, OsRng, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ed25519_dalek::SigningKey;
 use pnk_format::{
-    DelegationEntry, DelegationRole, PnkError, RevocationEntry, check_date_window, format_delegations_toml,
-    format_revocations_toml, is_valid_utc_date, key_id_hex, parse_and_verify_delegations, parse_and_verify_kit_cert,
-    parse_and_verify_revocations, parse_ed25519_pubkey, parse_root_keys_bytes, sha256_hex, sign_kit_cert,
-    sign_signed_toml, verify_signed_toml,
+    DelegationEntry, DelegationRole, DelegationsDoc, PnkError, RevocationEntry, RevocationsDoc, check_date_window,
+    format_delegations_toml, format_revocations_toml, is_valid_utc_date, key_id_hex, parse_and_verify_delegations,
+    parse_and_verify_kit_cert, parse_and_verify_revocations, parse_ed25519_pubkey, parse_root_keys_bytes, sha256_hex,
+    sign_kit_cert, sign_signed_toml, verify_signed_toml,
 };
 use toml::Value;
 use zeroize::Zeroizing;
@@ -619,26 +619,44 @@ impl TrustDir {
         }
     }
 
-    pub fn revocations(&self, roots: &HashMap<String, [u8; 32]>) -> Result<Vec<RevocationEntry>> {
+    /// Verified `revocations.toml`, or an empty document with serial 0 when the file does not exist yet.
+    pub fn revocations(&self, roots: &HashMap<String, [u8; 32]>) -> Result<RevocationsDoc> {
         match self.read_optional(REVOCATIONS)? {
-            None => Ok(Vec::new()),
-            Some(b) => parse_and_verify_revocations(&b, roots, &HashSet::new())
-                .map(|d| d.entries)
-                .map_err(|e| format!("{REVOCATIONS}: {e}")),
+            None => Ok(RevocationsDoc {
+                entries: Vec::new(),
+                signed_by_root_key_ids: Vec::new(),
+                serial: 0,
+            }),
+            Some(b) => {
+                parse_and_verify_revocations(&b, roots, &HashSet::new()).map_err(|e| format!("{REVOCATIONS}: {e}"))
+            }
         }
     }
 
-    pub fn delegations(
-        &self,
-        roots: &HashMap<String, [u8; 32]>,
-        revoked: &HashSet<String>,
-    ) -> Result<Vec<DelegationEntry>> {
+    /// Verified `delegations.toml`, or an empty document with serial 0 when the file does not exist yet.
+    pub fn delegations(&self, roots: &HashMap<String, [u8; 32]>, revoked: &HashSet<String>) -> Result<DelegationsDoc> {
         match self.read_optional(DELEGATIONS)? {
-            None => Ok(Vec::new()),
-            Some(b) => parse_and_verify_delegations(&b, roots, revoked)
-                .map(|d| d.entries)
-                .map_err(|e| format!("{DELEGATIONS}: {e}")),
+            None => Ok(DelegationsDoc {
+                entries: Vec::new(),
+                signed_by_root_key_ids: Vec::new(),
+                serial: 0,
+            }),
+            Some(b) => parse_and_verify_delegations(&b, roots, revoked).map_err(|e| format!("{DELEGATIONS}: {e}")),
         }
+    }
+
+    fn revoked_set(&self, roots: &HashMap<String, [u8; 32]>) -> Result<HashSet<String>> {
+        Ok(self.revocations(roots)?.key_id_set())
+    }
+
+    /// Lists what replacing the existing delegation for `grant.pubkey` changes (empty for a new key), and
+    /// refuses to widen a title-scoped delegation to all titles unless `all_titles` is set.
+    pub fn plan_delegation(&self, grant: &Grant, all_titles: bool) -> Result<Vec<String>> {
+        let roots = self.root_keys()?;
+        let revoked = self.revoked_set(&roots)?;
+        let kid = key_id_hex(&grant.pubkey);
+        let doc = self.delegations(&roots, &revoked)?;
+        delegation_changes(doc.entries.iter().find(|e| e.key_id == kid), grant, all_titles)
     }
 
     fn unseal_root(
@@ -696,11 +714,20 @@ impl TrustDir {
     }
 
     /// Adds or replaces the delegation for `grant.pubkey` and re-signs `delegations.toml` with the root key.
-    pub fn delegate(&self, root: &str, passphrase: &str, grant: &Grant, today: &str) -> Result<DelegationEntry> {
+    pub fn delegate(
+        &self,
+        root: &str,
+        passphrase: &str,
+        grant: &Grant,
+        all_titles: bool,
+        today: &str,
+    ) -> Result<DelegationEntry> {
         let roots = self.root_keys()?;
-        let revoked: HashSet<String> = self.revocations(&roots)?.into_iter().map(|e| e.key_id).collect();
+        let revoked = self.revoked_set(&roots)?;
         let kid = self.check_grant(grant, &roots, &revoked, today)?;
-        let mut entries = self.delegations(&roots, &revoked)?;
+        let doc = self.delegations(&roots, &revoked)?;
+        delegation_changes(doc.entries.iter().find(|e| e.key_id == kid), grant, all_titles)?;
+        let mut entries = doc.entries;
         let (root_kf, seed) = self.unseal_root(root, passphrase, &roots)?;
         let entry = DelegationEntry {
             key_id: kid.clone(),
@@ -713,9 +740,12 @@ impl TrustDir {
         };
         entries.retain(|e| e.key_id != kid);
         entries.push(entry.clone());
-        self.write_signed(DELEGATIONS, &format_delegations_toml(&entries), &seed, |b| {
-            parse_and_verify_delegations(b, &roots, &revoked).map(drop)
-        })?;
+        self.write_signed(
+            DELEGATIONS,
+            &format_delegations_toml(doc.serial + 1, &entries),
+            &seed,
+            |b| parse_and_verify_delegations(b, &roots, &revoked).map(drop),
+        )?;
         self.log_grant(today, "delegation", &kid, grant, &root_kf.key_id)?;
         Ok(entry)
     }
@@ -723,7 +753,7 @@ impl TrustDir {
     /// Issues an inline `kit.cert` (`pnk-cert/1`) signed by the root key.
     pub fn issue_cert(&self, root: &str, passphrase: &str, grant: &Grant, today: &str) -> Result<Vec<u8>> {
         let roots = self.root_keys()?;
-        let revoked: HashSet<String> = self.revocations(&roots)?.into_iter().map(|e| e.key_id).collect();
+        let revoked = self.revoked_set(&roots)?;
         let kid = self.check_grant(grant, &roots, &revoked, today)?;
         let (root_kf, seed) = self.unseal_root(root, passphrase, &roots)?;
         let titles: Vec<&str> = grant.title_ids.iter().map(String::as_str).collect();
@@ -759,12 +789,13 @@ impl TrustDir {
                 "{key_id} is a root key; remove it from public/{ROOT_KEYS} and ship a new app build instead"
             ));
         }
-        let mut revs = self.revocations(&roots)?;
-        if revs.iter().any(|e| e.key_id == key_id) {
+        let rev_doc = self.revocations(&roots)?;
+        let old_revoked = rev_doc.key_id_set();
+        if old_revoked.contains(key_id) {
             return Err(format!("{key_id} is already revoked"));
         }
-        let old_revoked: HashSet<String> = revs.iter().map(|e| e.key_id.clone()).collect();
-        let mut dels = self.delegations(&roots, &old_revoked)?;
+        let del_doc = self.delegations(&roots, &old_revoked)?;
+        let (mut revs, mut dels) = (rev_doc.entries, del_doc.entries);
         let (root_kf, seed) = self.unseal_root(root, passphrase, &roots)?;
 
         revs.push(RevocationEntry {
@@ -772,17 +803,23 @@ impl TrustDir {
             revoked_on: Some(today.to_string()),
             reason: reason.map(str::to_string),
         });
-        self.write_signed(REVOCATIONS, &format_revocations_toml(&revs), &seed, |b| {
-            parse_and_verify_revocations(b, &roots, &HashSet::new()).map(drop)
-        })?;
+        self.write_signed(
+            REVOCATIONS,
+            &format_revocations_toml(rev_doc.serial + 1, &revs),
+            &seed,
+            |b| parse_and_verify_revocations(b, &roots, &HashSet::new()).map(drop),
+        )?;
         let before = dels.len();
         dels.retain(|e| e.key_id != key_id);
         let removed = dels.len() != before;
         if removed {
             let revoked: HashSet<String> = revs.iter().map(|e| e.key_id.clone()).collect();
-            self.write_signed(DELEGATIONS, &format_delegations_toml(&dels), &seed, |b| {
-                parse_and_verify_delegations(b, &roots, &revoked).map(drop)
-            })?;
+            self.write_signed(
+                DELEGATIONS,
+                &format_delegations_toml(del_doc.serial + 1, &dels),
+                &seed,
+                |b| parse_and_verify_delegations(b, &roots, &revoked).map(drop),
+            )?;
         }
         let mut fields = vec![("signed_by", Value::String(root_kf.key_id.clone()))];
         if let Some(r) = reason {
@@ -807,7 +844,7 @@ impl TrustDir {
         }
         if self.public(ROOT_KEYS).exists() {
             let roots = self.root_keys()?;
-            if self.revocations(&roots)?.iter().any(|e| e.key_id == kf.key_id) {
+            if self.revoked_set(&roots)?.contains(&kf.key_id) {
                 return Err(format!("key '{key}' ({}) is revoked", kf.key_id));
             }
         }
@@ -839,21 +876,30 @@ impl TrustDir {
             }
         };
         r.notes.push(format!("{ROOT_KEYS}: {} root key(s)", roots.len()));
-        let revs = match self.revocations(&roots) {
-            Ok(v) => v,
+        let revoked = match self.revocations(&roots) {
+            Ok(doc) => {
+                r.notes.push(format!(
+                    "{REVOCATIONS}: {} revoked key(s), serial {}",
+                    doc.entries.len(),
+                    doc.serial
+                ));
+                doc.key_id_set()
+            }
             Err(e) => {
                 r.problems.push(e);
-                Vec::new()
+                HashSet::new()
             }
         };
-        r.notes.push(format!("{REVOCATIONS}: {} revoked key(s)", revs.len()));
-        let revoked: HashSet<String> = revs.into_iter().map(|e| e.key_id).collect();
         // The revocation set only rejects revoked signers; revoked entries are still returned and reported.
         match self.delegations(&roots, &revoked) {
             Err(e) => r.problems.push(e),
-            Ok(dels) => {
-                r.notes.push(format!("{DELEGATIONS}: {} delegation(s)", dels.len()));
-                for d in dels {
+            Ok(doc) => {
+                r.notes.push(format!(
+                    "{DELEGATIONS}: {} delegation(s), serial {}",
+                    doc.entries.len(),
+                    doc.serial
+                ));
+                for d in doc.entries {
                     let who = format!("delegation {} ({})", d.key_id, d.role.as_str());
                     if revoked.contains(&d.key_id) {
                         r.problems.push(format!("{who} is revoked but still delegated"));
@@ -915,16 +961,17 @@ impl TrustDir {
     /// Plain-text overview of roots, delegations, revocations and issued certificates.
     pub fn list(&self, today: &str) -> Result<String> {
         let roots = self.root_keys()?;
-        let revs = self.revocations(&roots)?;
-        let revoked: HashSet<String> = revs.iter().map(|e| e.key_id.clone()).collect();
-        let dels = self.delegations(&roots, &revoked)?;
+        let rev_doc = self.revocations(&roots)?;
+        let revoked = rev_doc.key_id_set();
+        let del_doc = self.delegations(&roots, &revoked)?;
+        let (revs, dels) = (rev_doc.entries, del_doc.entries);
         let mut out = String::from("Root keys:\n");
         let mut ids: Vec<&String> = roots.keys().collect();
         ids.sort();
         for kid in ids {
             out.push_str(&format!("  {kid}  {}\n", fingerprint(&roots[kid])));
         }
-        out.push_str("\nDelegations:\n");
+        out.push_str(&format!("\nDelegations (serial {}):\n", del_doc.serial));
         out.push_str(&format!(
             "  {:<16}  {:<16}  {:<10}  {:<10}  {:>9}  {:<7}  scope / note\n",
             "key id", "role", "from", "until", "days left", "revoked"
@@ -935,11 +982,7 @@ impl TrustDir {
                 .as_deref()
                 .and_then(|ea| days_left(ea, today))
                 .map_or("-".to_string(), |n| n.to_string());
-            let scope = if d.scope_title_ids.is_empty() {
-                "all titles".to_string()
-            } else {
-                d.scope_title_ids.join(",")
-            };
+            let scope = scope_text(&d.scope_title_ids);
             out.push_str(&format!(
                 "  {:<16}  {:<16}  {:<10}  {:<10}  {:>9}  {:<7}  {scope}{}\n",
                 d.key_id,
@@ -951,7 +994,7 @@ impl TrustDir {
                 d.note.as_deref().map(|n| format!(" ({n})")).unwrap_or_default(),
             ));
         }
-        out.push_str("\nRevocations:\n");
+        out.push_str(&format!("\nRevocations (serial {}):\n", rev_doc.serial));
         for e in &revs {
             out.push_str(&format!(
                 "  {}  {}  {}\n",
@@ -1032,6 +1075,52 @@ impl TrustDir {
             .map_err(io_err(&path))?;
         f.write_all(entry.as_bytes()).map_err(io_err(&path))
     }
+}
+
+fn scope_text(ids: &[String]) -> String {
+    if ids.is_empty() {
+        "all titles".to_string()
+    } else {
+        ids.join(",")
+    }
+}
+
+fn delegation_changes(old: Option<&DelegationEntry>, g: &Grant, all_titles: bool) -> Result<Vec<String>> {
+    if all_titles && !g.title_ids.is_empty() {
+        return Err("--all-titles cannot be combined with --title".to_string());
+    }
+    let Some(old) = old else {
+        return Ok(Vec::new());
+    };
+    if g.title_ids.is_empty() && !old.scope_title_ids.is_empty() && !all_titles {
+        return Err(format!(
+            "delegation {} is limited to {}; pass --title to set the scope or --all-titles to allow every title",
+            old.key_id,
+            old.scope_title_ids.join(",")
+        ));
+    }
+    let mut out = vec![format!("Replacing existing delegation {}:", old.key_id)];
+    if old.role != g.role {
+        out.push(format!("  role:  {} -> {}", old.role.as_str(), g.role.as_str()));
+    }
+    if old.scope_title_ids != g.title_ids {
+        out.push(format!(
+            "  scope: {} -> {}",
+            scope_text(&old.scope_title_ids),
+            scope_text(&g.title_ids)
+        ));
+    }
+    if old.expires_at.as_deref() != Some(g.expires_at.as_str()) {
+        out.push(format!(
+            "  until: {} -> {}",
+            old.expires_at.as_deref().unwrap_or("-"),
+            g.expires_at
+        ));
+    }
+    if out.len() == 1 {
+        out.push("  role, scope and expiry unchanged".to_string());
+    }
+    Ok(out)
 }
 
 fn days_left(expires_at: &str, today: &str) -> Option<i64> {

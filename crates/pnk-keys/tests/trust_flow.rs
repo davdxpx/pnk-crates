@@ -8,9 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 
 use pnk_format::{
-    DelegationRole, SignatureState, TrustPolicy, TrustTier, parse_and_verify_delegations_at,
-    parse_and_verify_revocations, parse_root_keys_bytes, sign_kit_toml, verify_kit_signature_with_cert,
-    verify_signed_toml,
+    DelegationRole, SignatureState, TrustPolicy, TrustTier, check_serial_not_rolled_back, parse_and_verify_delegations,
+    parse_and_verify_delegations_at, parse_and_verify_revocations, parse_root_keys_bytes, sign_kit_toml,
+    verify_kit_signature_with_cert, verify_signed_toml,
 };
 use pnk_keys::{DELEGATIONS, Grant, KdfParams, KeyKind, REVOCATIONS, ROOT_KEYS, TrustDir};
 
@@ -81,6 +81,7 @@ fn delegate_cert_revoke_verify_with_pnk_format() {
         "root",
         PASS,
         &grant(&td, "ci", DelegationRole::TrustedCi, "2026-12-01", "2027-12-01"),
+        false,
         TODAY,
     )
     .unwrap();
@@ -88,6 +89,7 @@ fn delegate_cert_revoke_verify_with_pnk_format() {
         "root",
         PASS,
         &grant(&td, "maint", DelegationRole::Maintainer, "2026-12-01", "2027-12-01"),
+        false,
         TODAY,
     )
     .unwrap();
@@ -96,6 +98,7 @@ fn delegate_cert_revoke_verify_with_pnk_format() {
         "root",
         PASS,
         &grant(&td, "ci", DelegationRole::TrustedCi, "2026-12-01", "2027-06-01"),
+        false,
         TODAY,
     )
     .unwrap();
@@ -156,7 +159,7 @@ fn delegate_cert_revoke_verify_with_pnk_format() {
     assert!(td.verify(TODAY).problems.is_empty());
     // A revoked key cannot be delegated again or get a cert.
     let g = grant(&td, "ci", DelegationRole::TrustedCi, "2026-12-01", "2027-12-01");
-    assert!(td.delegate("root", PASS, &g, TODAY).is_err());
+    assert!(td.delegate("root", PASS, &g, false, TODAY).is_err());
     assert!(td.issue_cert("root", PASS, &g, TODAY).is_err());
     // Root keys cannot be revoked or delegated through the tool.
     let root_kid = td.load_key("root").unwrap().key_id;
@@ -181,6 +184,7 @@ fn expired_delegations_and_certs_are_refused() {
         "root",
         PASS,
         &grant(&td, "ci", DelegationRole::OfficialCatalog, "2026-01-01", "2026-02-01"),
+        false,
         "2026-01-15",
     )
     .unwrap();
@@ -193,7 +197,7 @@ fn expired_delegations_and_certs_are_refused() {
     // Issuing something already expired is refused up front.
     let late = grant(&td, "ci", DelegationRole::OfficialCatalog, "2026-01-01", "2026-02-01");
     assert!(
-        td.delegate("root", PASS, &late, TODAY)
+        td.delegate("root", PASS, &late, false, TODAY)
             .unwrap_err()
             .contains("in the past")
     );
@@ -205,6 +209,7 @@ fn expired_delegations_and_certs_are_refused() {
         "root",
         PASS,
         &grant(&td, "ci", DelegationRole::OfficialCatalog, "2026-12-01", "2027-01-05"),
+        false,
         TODAY,
     )
     .unwrap();
@@ -233,11 +238,11 @@ fn expired_delegations_and_certs_are_refused() {
 fn wrong_passphrase_and_tampering_fail_cleanly() {
     let (tmp, td) = setup();
     let g = grant(&td, "ci", DelegationRole::TrustedCi, "2026-12-01", "2027-12-01");
-    let err = td.delegate("root", "wrong passphrase!", &g, TODAY).unwrap_err();
+    let err = td.delegate("root", "wrong passphrase!", &g, false, TODAY).unwrap_err();
     assert!(err.contains("wrong passphrase"), "{err}");
     assert!(!td.public(DELEGATIONS).exists(), "nothing written on failure");
     assert!(
-        td.delegate("ci", PASS, &g, TODAY)
+        td.delegate("ci", PASS, &g, false, TODAY)
             .unwrap_err()
             .contains("not a root key")
     );
@@ -253,7 +258,7 @@ fn wrong_passphrase_and_tampering_fail_cleanly() {
         "no overwrite"
     );
 
-    td.delegate("root", PASS, &g, TODAY).unwrap();
+    td.delegate("root", PASS, &g, false, TODAY).unwrap();
     assert!(td.verify(TODAY).problems.is_empty());
 
     // Tampered public document fails verify.
@@ -310,5 +315,61 @@ fn sign_file_appends_verifiable_trailer_once() {
         td.sign_file("root", PASS, &other)
             .unwrap_err()
             .contains("root keys only sign")
+    );
+}
+
+#[test]
+fn replacing_a_scoped_delegation_needs_all_titles_and_serials_only_grow() {
+    let (_tmp, td) = setup();
+    let roots = parse_root_keys_bytes(&fs::read(td.public(ROOT_KEYS)).unwrap()).unwrap();
+    let del_doc =
+        || parse_and_verify_delegations(&fs::read(td.public(DELEGATIONS)).unwrap(), &roots, &HashSet::new()).unwrap();
+
+    let scoped = grant(&td, "ci", DelegationRole::TrustedCi, "2026-12-01", "2027-12-01");
+    assert!(
+        td.plan_delegation(&scoped, false).unwrap().is_empty(),
+        "new key: nothing replaced"
+    );
+    td.delegate("root", PASS, &scoped, false, TODAY).unwrap();
+    assert_eq!(del_doc().serial, 1);
+
+    // Dropping --title on a scoped delegation is refused unless --all-titles is given.
+    let mut wide = scoped.clone();
+    wide.title_ids.clear();
+    wide.role = DelegationRole::OfficialCatalog;
+    assert!(td.plan_delegation(&wide, false).unwrap_err().contains("--all-titles"));
+    assert!(td.delegate("root", PASS, &wide, false, TODAY).is_err());
+    assert_eq!(del_doc().serial, 1, "nothing written");
+    assert!(td.plan_delegation(&scoped, true).is_err(), "--all-titles with --title");
+
+    let plan = td.plan_delegation(&wide, true).unwrap();
+    assert!(
+        plan.iter().any(|l| l.contains("role:  trusted_ci -> official_catalog")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter().any(|l| l.contains("scope: 0100000000010000 -> all titles")),
+        "{plan:?}"
+    );
+    td.delegate("root", PASS, &wide, true, TODAY).unwrap();
+    let older = fs::read(td.public(DELEGATIONS)).unwrap();
+    assert_eq!(del_doc().serial, 2);
+    assert!(del_doc().entries[0].scope_title_ids.is_empty());
+
+    // Revocation bumps the revocation serial and, as it drops the delegation, the delegation serial.
+    let ci_kid = td.load_key("ci").unwrap().key_id;
+    td.revoke("root", PASS, &ci_kid, None, TODAY).unwrap();
+    let revs =
+        parse_and_verify_revocations(&fs::read(td.public(REVOCATIONS)).unwrap(), &roots, &HashSet::new()).unwrap();
+    assert_eq!((revs.serial, del_doc().serial), (1, 3));
+    assert!(td.list(TODAY).unwrap().contains("Delegations (serial 3)"));
+
+    // A reader that stored serial 3 refuses the replayed serial-2 document.
+    let replayed = parse_and_verify_delegations(&older, &roots, &HashSet::new()).unwrap();
+    assert_eq!(
+        check_serial_not_rolled_back(replayed.serial, 3, DELEGATIONS)
+            .unwrap_err()
+            .code,
+        "rollback"
     );
 }
