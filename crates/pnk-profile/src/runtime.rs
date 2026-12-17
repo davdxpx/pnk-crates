@@ -1109,4 +1109,41 @@ FOO = 42
             );
         }
     }
+
+    #[test]
+    fn legacy_env_scalars_read_alike_in_both_readers_and_round_trip() {
+        let text = b"format = \"pnk-runtime/1\"\n[engine]\nfamily = \"sead\"\n[legacy_env]\nA = 42\nB = true\nC = 1.25\nD = 1.0\nE = \"x\"\n";
+        let typed = parse_runtime_toml(text).expect("typed reader");
+        let config = parse_runtime_config(text).expect("config reader");
+        assert_eq!(
+            typed.legacy_env, config.legacy_env,
+            "both readers render each scalar the same"
+        );
+        assert_eq!(typed.legacy_env["A"], "42");
+        assert_eq!(typed.legacy_env["B"], "true");
+        assert_eq!(typed.legacy_env["C"], "1.25");
+        assert_eq!(typed.legacy_env["D"], "1");
+        let again =
+            parse_runtime_toml(serialize_runtime_toml(&typed).expect("serialize").as_bytes()).expect("read back");
+        assert_eq!(again.legacy_env, typed.legacy_env, "a round trip keeps the values");
+
+        for bad in ["A = [1, 2]", "A = { b = 1 }", "A = 1979-05-27", "A = nan"] {
+            let t = format!("format = \"pnk-runtime/1\"\n[engine]\nfamily = \"sead\"\n[legacy_env]\n{bad}\n");
+            assert!(parse_runtime_toml(t.as_bytes()).is_err(), "typed reader takes {bad}");
+            assert!(parse_runtime_config(t.as_bytes()).is_err(), "config reader takes {bad}");
+        }
+    }
+
+    #[test]
+    fn a_value_only_the_typed_reader_refuses_is_named_in_the_error() {
+        let text =
+            b"format = \"pnk-runtime/1\"\n[engine]\nfamily = \"sead\"\n[policies.host]\nspin_budget_us = 70000\n";
+        let err = parse_runtime_config(text).unwrap_err();
+        assert_eq!(err.code, "toml");
+        assert!(
+            err.message.contains("spin_budget_us"),
+            "the field is named: {}",
+            err.message
+        );
+    }
 }
