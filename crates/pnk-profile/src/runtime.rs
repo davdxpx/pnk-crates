@@ -619,6 +619,20 @@ where
     Ok(out)
 }
 
+/// An environment table: each value a scalar written as text (`FOO = 42` is `"42"`), as [`parse_runtime_config`] reads it.
+fn deserialize_scalar_map<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = BTreeMap::<String, Value>::deserialize(deserializer)?;
+    let mut out = BTreeMap::new();
+    for (k, v) in raw {
+        let s = value_to_scalar_string(&v, "legacy_env", &k).map_err(serde::de::Error::custom)?;
+        out.insert(k, s);
+    }
+    Ok(out)
+}
+
 /// Complete `profile/runtime.toml` (`pnk-runtime/1`) specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeProfile {
@@ -645,7 +659,7 @@ pub struct RuntimeProfile {
         deserialize_with = "deserialize_driver_overrides"
     )]
     pub driver_overrides: BTreeMap<String, BTreeMap<String, String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_scalar_map")]
     pub legacy_env: BTreeMap<String, String>,
 }
 
@@ -810,7 +824,15 @@ fn parse_scalar_map(tbl: &toml::map::Map<String, Value>, scope: &str) -> Result<
 }
 
 /// Parses and validates `profile/runtime.toml` (`pnk-runtime/1`) with strict Mistel / `pnk-java` rules.
+///
+/// The file must also pass [`parse_runtime_toml`], the typed reader the app installs a kit with, so a kit an editor accepts is never refused on import.
 pub fn parse_runtime_config(bytes: &[u8]) -> Result<RuntimeConfig, PnkError> {
+    let config = parse_runtime_config_map(bytes)?;
+    parse_runtime_toml(bytes)?;
+    Ok(config)
+}
+
+fn parse_runtime_config_map(bytes: &[u8]) -> Result<RuntimeConfig, PnkError> {
     let doc = parse_strict_toml(bytes, "pnk-runtime/1", "profile/runtime.toml")?;
 
     let eng = req_table(&doc, "engine", "runtime")?;
@@ -1060,9 +1082,31 @@ msaa_resolve = false
 FOO = 42
 "#;
         let cfg = parse_runtime_config(valid_cfg).expect("valid RuntimeConfig");
+        parse_runtime_toml(valid_cfg).expect("the same file is a valid RuntimeProfile");
         assert_eq!(cfg.engine_family, "ue5");
         assert_eq!(cfg.spin_budget_us, Some(30));
         assert_eq!(cfg.driver_override("xclipse").unwrap()["msaa_resolve"], "false");
         assert_eq!(cfg.legacy_env["FOO"], "42");
+    }
+
+    #[test]
+    fn runtime_config_refuses_what_the_typed_reader_refuses() {
+        // Values an editor's loose map took and the app's installer refused: one reader decides for both.
+        for (bad, what) in [
+            ("[policies.gpu]\nrender_cond = \"off\"\n", "render_cond as a string"),
+            ("[policies.gpu]\ntex_soft_mips = 300\n", "tex_soft_mips above u8"),
+            ("[policies.host]\nspin_budget_us = 70000\n", "spin_budget_us above u16"),
+            ("[policies.gpu]\ntex_residency = 1\n", "tex_residency as a number"),
+        ] {
+            let text = format!("format = \"pnk-runtime/1\"\n[engine]\nfamily = \"sead\"\n{bad}");
+            assert!(
+                parse_runtime_toml(text.as_bytes()).is_err(),
+                "typed reader takes {what}"
+            );
+            assert!(
+                parse_runtime_config(text.as_bytes()).is_err(),
+                "config reader takes {what}"
+            );
+        }
     }
 }
