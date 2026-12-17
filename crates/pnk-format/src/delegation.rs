@@ -668,6 +668,48 @@ pub fn sign_kit_cert(
     sign_signed_toml(root_seed, body.as_bytes())
 }
 
+fn toml_str(s: &str) -> String {
+    Value::String(s.to_string()).to_string()
+}
+
+fn push_opt(out: &mut String, key: &str, val: Option<&str>) {
+    if let Some(v) = val {
+        out.push_str(&format!("{key} = {}\n", toml_str(v)));
+    }
+}
+
+/// Formats an unsigned `delegations.toml` (`pnk-delegations/1`) body; sign it with [`sign_signed_toml`].
+pub fn format_delegations_toml(entries: &[DelegationEntry]) -> String {
+    let mut out = String::from("format = \"pnk-delegations/1\"\n");
+    for e in entries {
+        out.push_str(&format!(
+            "\n[[delegations]]\nkey_id = {}\npubkey = \"{}\"\nrole = \"{}\"\n",
+            toml_str(&e.key_id),
+            STANDARD.encode(e.pubkey),
+            e.role.as_str()
+        ));
+        if !e.scope_title_ids.is_empty() {
+            let quoted: Vec<String> = e.scope_title_ids.iter().map(|s| toml_str(s)).collect();
+            out.push_str(&format!("scope_title_ids = [{}]\n", quoted.join(", ")));
+        }
+        push_opt(&mut out, "valid_from", e.valid_from.as_deref());
+        push_opt(&mut out, "expires_at", e.expires_at.as_deref());
+        push_opt(&mut out, "note", e.note.as_deref());
+    }
+    out
+}
+
+/// Formats an unsigned `revocations.toml` (`pnk-revocations/1`) body; sign it with [`sign_signed_toml`].
+pub fn format_revocations_toml(entries: &[RevocationEntry]) -> String {
+    let mut out = String::from("format = \"pnk-revocations/1\"\n");
+    for e in entries {
+        out.push_str(&format!("\n[[revocations]]\nkey_id = {}\n", toml_str(&e.key_id)));
+        push_opt(&mut out, "revoked_on", e.revoked_on.as_deref());
+        push_opt(&mut out, "reason", e.reason.as_deref());
+    }
+    out
+}
+
 /// Parses root Ed25519 public keys from either raw hex/base64 text or a TOML key config
 /// (`pubkey = "..."`, `keys = [...]`, `root_keys = [...]`, or `[root_keys]` table).
 pub fn parse_root_keys_bytes(bytes: &[u8]) -> Result<HashMap<String, [u8; 32]>, PnkError> {
@@ -831,6 +873,61 @@ mod tests {
         let err_rev_root =
             parse_and_verify_revocations(&signed_rev, &root_keys, &HashSet::from([root_kid])).unwrap_err();
         assert_eq!(err_rev_root.code, "revoked");
+    }
+
+    #[test]
+    fn delegations_and_revocations_writers_roundtrip_through_parsers() {
+        let root_seed = [6u8; 32];
+        let root_vk = SigningKey::from_bytes(&root_seed).verifying_key().to_bytes();
+        let root_keys = HashMap::from([(key_id_hex(&root_vk), root_vk)]);
+        let del_vk = SigningKey::from_bytes(&[7u8; 32]).verifying_key().to_bytes();
+        let entries = vec![
+            DelegationEntry {
+                key_id: key_id_hex(&del_vk),
+                pubkey: del_vk,
+                role: DelegationRole::Maintainer,
+                scope_title_ids: vec!["0100000000010000".into(), "0100000000020000".into()],
+                valid_from: Some("2026-01-01".into()),
+                expires_at: Some("2027-01-01".into()),
+                note: Some("say \"hi\" \\ o/ #not-a-comment".into()),
+            },
+            DelegationEntry {
+                key_id: key_id_hex(&root_vk),
+                pubkey: root_vk,
+                role: DelegationRole::TrustedCi,
+                scope_title_ids: vec![],
+                valid_from: None,
+                expires_at: None,
+                note: None,
+            },
+        ];
+        let signed = sign_signed_toml(&root_seed, format_delegations_toml(&entries).as_bytes()).unwrap();
+        let doc = parse_and_verify_delegations(&signed, &root_keys, &HashSet::new()).unwrap();
+        assert_eq!(doc.entries, entries);
+
+        let empty = sign_signed_toml(&root_seed, format_delegations_toml(&[]).as_bytes()).unwrap();
+        assert!(
+            parse_and_verify_delegations(&empty, &root_keys, &HashSet::new())
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+
+        let revs = vec![
+            RevocationEntry {
+                key_id: key_id_hex(&del_vk),
+                revoked_on: Some("2026-06-01".into()),
+                reason: Some("lost 'laptop' \"x\"".into()),
+            },
+            RevocationEntry {
+                key_id: "0123456789abcdef".into(),
+                revoked_on: None,
+                reason: None,
+            },
+        ];
+        let signed = sign_signed_toml(&root_seed, format_revocations_toml(&revs).as_bytes()).unwrap();
+        let doc = parse_and_verify_revocations(&signed, &root_keys, &HashSet::new()).unwrap();
+        assert_eq!(doc.entries, revs);
     }
 
     #[test]
