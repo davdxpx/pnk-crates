@@ -24,6 +24,8 @@ seven=""
 for c in 7z 7zz 7za; do command -v "$c" >/dev/null 2>&1 && { seven="$c"; break; }; done
 [[ -n "$seven" ]] || { echo "error: 7-Zip (7z/7zz/7za) not found; install it. No fallback to weak ZIP encryption." >&2; exit 1; }
 
+# Only test mode may feed passphrases from a file; never inherit that from the caller's environment.
+unset PNK_KEYS_PASSPHRASE_FILE PNK_KEYS_NEW_PASSPHRASE_FILE
 test_pass=""
 if [[ -n "${PNK_TEST_PASSPHRASE_FILE:-}" ]]; then
   echo "WARNING: TEST MODE, passphrase read from a file. Do not use this key for anything real." >&2
@@ -96,6 +98,12 @@ else
   "$seven" a -t7z -mhe=on -mx=9 -p "$archive" "$tmp/bundle/"*
   echo "==> Testing the archive (enter the archive password once more)"
   "$seven" t "$archive"
+fi
+
+# With encrypted headers a wrong password must not even list the archive (catches an empty password).
+if "$seven" l "-p$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$archive" >/dev/null 2>&1; then
+  echo "error: $archive opens without the right password; delete it and run again with a non-empty archive password" >&2
+  exit 1
 fi
 
 mkdir -p "$public_out"

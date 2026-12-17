@@ -108,7 +108,8 @@ pub fn check_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 64
         && !name.starts_with('.')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && !is_windows_device_name(name);
     if ok {
         Ok(())
     } else {
@@ -116,6 +117,14 @@ pub fn check_name(name: &str) -> Result<()> {
             "invalid key name {name:?}: use 1-64 characters from A-Z a-z 0-9 . _ - (not starting with .)"
         ))
     }
+}
+
+fn is_windows_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || ((stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit())
 }
 
 fn check_text(label: &str, text: Option<&str>) -> Result<()> {
@@ -450,8 +459,15 @@ Managed by `pnk-keys`. Run `pnk-keys --help` for all commands.\n\n\
 Keep root keys offline. Use `pnk-keys verify` before `pnk-keys export`.\n";
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(io_err(&tmp))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("out");
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(io_err(&tmp))?;
+    f.write_all(bytes).and_then(|_| f.sync_all()).map_err(io_err(&tmp))?;
+    drop(f);
     fs::rename(&tmp, path).map_err(io_err(path))
 }
 
@@ -657,10 +673,18 @@ impl TrustDir {
         write_atomic(&self.public(file), &signed)
     }
 
-    fn check_grant(&self, g: &Grant, roots: &HashMap<String, [u8; 32]>, revoked: &HashSet<String>) -> Result<String> {
+    fn check_grant(
+        &self,
+        g: &Grant,
+        roots: &HashMap<String, [u8; 32]>,
+        revoked: &HashSet<String>,
+        today: &str,
+    ) -> Result<String> {
         check_text("note", g.note.as_deref())?;
         date_to_days(&g.valid_from)?;
-        date_to_days(&g.expires_at)?;
+        if date_to_days(&g.expires_at)? < date_to_days(today)? {
+            return Err(format!("expiry date {} is in the past", g.expires_at));
+        }
         let kid = key_id_hex(&g.pubkey);
         if roots.contains_key(&kid) {
             return Err("root keys only sign trust documents; create a separate signing key".to_string());
@@ -675,7 +699,7 @@ impl TrustDir {
     pub fn delegate(&self, root: &str, passphrase: &str, grant: &Grant, today: &str) -> Result<DelegationEntry> {
         let roots = self.root_keys()?;
         let revoked: HashSet<String> = self.revocations(&roots)?.into_iter().map(|e| e.key_id).collect();
-        let kid = self.check_grant(grant, &roots, &revoked)?;
+        let kid = self.check_grant(grant, &roots, &revoked, today)?;
         let mut entries = self.delegations(&roots, &revoked)?;
         let (root_kf, seed) = self.unseal_root(root, passphrase, &roots)?;
         let entry = DelegationEntry {
@@ -700,7 +724,7 @@ impl TrustDir {
     pub fn issue_cert(&self, root: &str, passphrase: &str, grant: &Grant, today: &str) -> Result<Vec<u8>> {
         let roots = self.root_keys()?;
         let revoked: HashSet<String> = self.revocations(&roots)?.into_iter().map(|e| e.key_id).collect();
-        let kid = self.check_grant(grant, &roots, &revoked)?;
+        let kid = self.check_grant(grant, &roots, &revoked, today)?;
         let (root_kf, seed) = self.unseal_root(root, passphrase, &roots)?;
         let titles: Vec<&str> = grant.title_ids.iter().map(String::as_str).collect();
         let cert = sign_kit_cert(
@@ -778,6 +802,9 @@ impl TrustDir {
             return Err(format!("{} is already signed", file.display()));
         }
         let kf = self.load_key(key)?;
+        if kf.kind == KeyKind::Root {
+            return Err("root keys only sign trust documents through delegate, cert and revoke".to_string());
+        }
         if self.public(ROOT_KEYS).exists() {
             let roots = self.root_keys()?;
             if self.revocations(&roots)?.iter().any(|e| e.key_id == kf.key_id) {
@@ -834,7 +861,9 @@ impl TrustDir {
                     if let Err(e) =
                         check_date_window(d.valid_from.as_deref(), d.expires_at.as_deref(), Some(today), &who)
                     {
-                        r.problems.push(e.message);
+                        // The app's date-checked parser rejects the whole document, so this blocks export.
+                        r.problems
+                            .push(format!("{} (renew with `delegate` or remove with `revoke`)", e.message));
                     } else if let Some(left) = d.expires_at.as_deref().and_then(|ea| days_left(ea, today))
                         && left < EXPIRY_WARN_DAYS
                     {
@@ -1029,7 +1058,7 @@ mod tests {
 
     #[test]
     fn names_and_texts_are_restricted() {
-        for bad in ["", "../x", "a/b", ".hidden", "a b", "x\\y"] {
+        for bad in ["", "../x", "a/b", ".hidden", "a b", "x\\y", "nul", "CON.key", "com1"] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }
         check_name("peanuts-root_2.v1").unwrap();

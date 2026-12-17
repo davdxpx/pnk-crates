@@ -181,7 +181,7 @@ fn expired_delegations_and_certs_are_refused() {
         "root",
         PASS,
         &grant(&td, "ci", DelegationRole::OfficialCatalog, "2026-01-01", "2026-02-01"),
-        TODAY,
+        "2026-01-15",
     )
     .unwrap();
     let roots = parse_root_keys_bytes(&fs::read(td.public(ROOT_KEYS)).unwrap()).unwrap();
@@ -190,6 +190,14 @@ fn expired_delegations_and_certs_are_refused() {
     assert_eq!(err.code, "expired");
     assert!(parse_and_verify_delegations_at(&bytes, &roots, &HashSet::new(), Some("2026-01-15")).is_ok());
     assert!(!td.verify(TODAY).problems.is_empty());
+    // Issuing something already expired is refused up front.
+    let late = grant(&td, "ci", DelegationRole::OfficialCatalog, "2026-01-01", "2026-02-01");
+    assert!(
+        td.delegate("root", PASS, &late, TODAY)
+            .unwrap_err()
+            .contains("in the past")
+    );
+    assert!(td.issue_cert("root", PASS, &late, TODAY).is_err());
     assert!(td.export(&tmp.path().join("export"), TODAY).is_err());
 
     // Expiring soon is a warning, not a problem.
@@ -208,7 +216,7 @@ fn expired_delegations_and_certs_are_refused() {
             "root",
             PASS,
             &grant(&td, "maint", DelegationRole::Maintainer, "2026-01-01", "2026-02-01"),
-            TODAY,
+            "2026-01-15",
         )
         .unwrap();
     let p = TrustPolicy {
@@ -296,4 +304,11 @@ fn sign_file_appends_verifiable_trailer_once() {
     let (_, ids) = verify_signed_toml(&bytes, &HashMap::from([(kf.key_id, kf.pubkey)]), &HashSet::new()).unwrap();
     assert_eq!(ids, vec![kid]);
     assert!(td.sign_file("ci", PASS, &file).unwrap_err().contains("already signed"));
+    let other = tmp.path().join("other.toml");
+    fs::write(&other, "format = \"pnk-feed/1\"\n").unwrap();
+    assert!(
+        td.sign_file("root", PASS, &other)
+            .unwrap_err()
+            .contains("root keys only sign")
+    );
 }

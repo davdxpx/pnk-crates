@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 davdxpx
+#Requires -Version 7
 
 <#
 .SYNOPSIS
@@ -52,6 +53,8 @@ if (-not $sevenZip) {
     throw '7-Zip (7z.exe) not found in PATH or C:\Program Files\7-Zip. Install it from https://www.7-zip.org/ and run again. There is deliberately no fallback to weak ZIP encryption.'
 }
 
+# Only test mode may feed passphrases from a file; never inherit that from the caller's environment.
+Remove-Item Env:\PNK_KEYS_PASSPHRASE_FILE, Env:\PNK_KEYS_NEW_PASSPHRASE_FILE -ErrorAction SilentlyContinue
 if ($TestPassphraseFile) {
     Write-Warning 'TEST MODE: passphrase read from a file. Do not use this key for anything real.'
     $testPass = (Get-Content -LiteralPath $TestPassphraseFile -TotalCount 1)
@@ -127,6 +130,9 @@ Rules
     Write-Host '==> Testing the archive (enter the archive password once more)'
     if ($TestPassphraseFile) { & $sevenZip t "-p$testPass" $archive | Out-Null } else { & $sevenZip t $archive }
     Assert-Exit '7-Zip archive test'
+    # With encrypted headers a wrong password must not even list the archive (catches an empty password).
+    & $sevenZip l "-p$([guid]::NewGuid())" $archive *> $null
+    if ($LASTEXITCODE -eq 0) { throw "$archive opens without the right password; delete it and run again with a non-empty archive password." }
 
     New-Item -ItemType Directory -Force -Path $publicOut | Out-Null
     Copy-Item -LiteralPath (Join-Path $trust 'public\root_keys.toml') -Destination $publicOut
