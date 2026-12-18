@@ -17,8 +17,11 @@ use crate::guard::validate_zero_game_data;
 pub const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum total unpacked bytes across all archive entries (256 MiB).
 pub const MAX_UNPACKED_BYTES: usize = 256 * 1024 * 1024;
-/// Maximum unpacked bytes for any single manifest, TOML, signature, or TSV entry (16 MiB).
+/// Maximum unpacked bytes for any single manifest, TOML, signature, or TSV entry outside `shaders/` (16 MiB).
 pub const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum uncompressed size of one shader table (`shaders/**.tsv`). The tables are data the packer reads, never parsed here, and a
+/// large game's shader map passes 16 MiB; the archive's own limits (MAX_ARCHIVE_BYTES packed, MAX_UNPACKED_BYTES in all) still bound them.
+pub const MAX_TABLE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum non-directory entries in a `.pnk` archive.
 pub const MAX_ENTRIES: usize = 4096;
 /// Maximum UTF-8 byte length of any archive entry path.
@@ -298,6 +301,11 @@ fn parse_central_directory(data: &[u8]) -> Result<Vec<CdEntry>, PnkError> {
     Ok(out)
 }
 
+/// A shader table: a `.tsv` of the `shaders` module, which may be larger than a manifest (MAX_TABLE_BYTES).
+pub fn is_shader_table(path: &str) -> bool {
+    path.starts_with("shaders/") && path.ends_with(".tsv")
+}
+
 fn is_manifest_or_tsv(path: &str) -> bool {
     path == "kit.sig" || path == "kit.cert" || path.ends_with(".toml") || path.ends_with(".tsv")
 }
@@ -333,7 +341,9 @@ fn read_checked_entry(
             format!("{}: stored entry size mismatch", entry.name),
         ));
     }
-    let single_limit = if is_manifest_or_tsv(&entry.name) {
+    let single_limit = if is_shader_table(&entry.name) {
+        MAX_TABLE_BYTES
+    } else if is_manifest_or_tsv(&entry.name) {
         MAX_MANIFEST_BYTES
     } else {
         MAX_UNPACKED_BYTES
@@ -752,6 +762,22 @@ pub fn write_container(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shader_table_may_pass_the_manifest_limit_and_nothing_else_may() {
+        let big = vec![b'a'; MAX_MANIFEST_BYTES + 1];
+        let kit = b"format = \"pnk/1\"\n";
+        let ok = build_pnk_zip(kit, None, &[("shaders/base/shader_map.tsv", big.as_slice(), true)]).unwrap();
+        assert!(open_container(&ok).is_ok());
+        for path in ["profile/game.tsv", "shaders/base/notes.toml", "profile/shader_map.tsv"] {
+            let bad = build_pnk_zip(kit, None, &[(path, big.as_slice(), true)]).unwrap();
+            assert!(open_container(&bad).is_err(), "{path}");
+        }
+        let too_big = vec![b'a'; MAX_TABLE_BYTES + 1];
+        let bad = build_pnk_zip(kit, None, &[("shaders/base/shader_map.tsv", too_big.as_slice(), true)]).unwrap();
+        assert!(open_container(&bad).is_err());
+        assert!(is_shader_table("shaders/builds/abc/pso_pairs.tsv") && !is_shader_table("shaders.tsv"));
+    }
 
     #[test]
     fn compat_folder_holds_the_fix_table_and_its_modules_only() {
