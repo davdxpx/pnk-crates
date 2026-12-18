@@ -38,6 +38,17 @@ fn depth_split_after_is_a_shader_key() {
 }
 
 #[test]
+fn fps_plan_is_the_older_name_of_fpslocker_plan() {
+    let tsv = b"title_id\t010000000000BEEF\n\
+        program_id\t010000000000BEEF\n\
+        name\tSynthetic Game\n\
+        fps_plan\ta1b349c65f6ec42d252e16a25e36e507\tm0x6bdc54\t009545bd\tb0x0\n\
+        fpslocker_plan\ta1b349c65f6ec42d252e16a25e36e507\tc0x0\t-\t000140bd\n";
+    let conv = convert_game_tsv("010000000000BEEF", tsv).expect("convert game.tsv with fps_plan");
+    assert_eq!(conv.patches_or_display.fpslocker_plan.len(), 2);
+}
+
+#[test]
 fn android_thread_tuning_is_launcher_metadata() {
     let tsv = b"title_id\t010000000000BEEF\n\
         program_id\t010000000000BEEF\n\

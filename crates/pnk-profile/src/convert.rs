@@ -728,7 +728,8 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
             }
 
             // --- Code & Display Module Boundary (`patches.toml` / `display/screen.toml`, `code` / `content` impact) ---
-            "fpslocker_plan" => {
+            // fps_plan is the older name of fpslocker_plan, still read everywhere (games/README.md)
+            "fpslocker_plan" | "fps_plan" => {
                 code_disp.fpslocker_plan.push(joined);
                 bump(KeyBucket::PatchesOrDisplay);
             }
