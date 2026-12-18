@@ -37,6 +37,9 @@ pub enum KeyBucket {
 pub struct MetaMigrationData {
     pub modules: Vec<String>,
     pub romfs_check: Vec<String>,
+    /// Launcher opt-ins for a measured device and build (`android_thread_tuning <device model> <main build ID>`): the launcher reads them,
+    /// the runtime profile does not.
+    pub android_thread_tuning: Vec<(String, String)>,
 }
 
 /// Content overlay rows separated out of `game.tsv` into `content/` (`content` impact).
@@ -345,6 +348,18 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
             "build" => {
                 runtime.metadata.builds.push(joined);
                 bump(KeyBucket::RuntimePlay);
+            }
+            "android_thread_tuning" => {
+                let build = vals.get(1).map(|v| v.trim().to_string()).unwrap_or_default();
+                if first.is_empty() || build.is_empty() {
+                    return Err(ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: "android_thread_tuning needs a device model and a main build ID".into(),
+                    });
+                }
+                meta.android_thread_tuning.push((first.to_string(), build));
+                bump(KeyBucket::Meta);
             }
             "android_builds" => {
                 runtime
@@ -713,7 +728,8 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
             }
 
             // --- Code & Display Module Boundary (`patches.toml` / `display/screen.toml`, `code` / `content` impact) ---
-            "fpslocker_plan" => {
+            // fps_plan is the older name of fpslocker_plan, still read everywhere (games/README.md)
+            "fpslocker_plan" | "fps_plan" => {
                 code_disp.fpslocker_plan.push(joined);
                 bump(KeyBucket::PatchesOrDisplay);
             }

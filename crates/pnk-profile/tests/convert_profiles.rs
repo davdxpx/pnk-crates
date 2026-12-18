@@ -38,6 +38,33 @@ fn depth_split_after_is_a_shader_key() {
 }
 
 #[test]
+fn fps_plan_is_the_older_name_of_fpslocker_plan() {
+    let tsv = b"title_id\t010000000000BEEF\n\
+        program_id\t010000000000BEEF\n\
+        name\tSynthetic Game\n\
+        fps_plan\ta1b349c65f6ec42d252e16a25e36e507\tm0x6bdc54\t009545bd\tb0x0\n\
+        fpslocker_plan\ta1b349c65f6ec42d252e16a25e36e507\tc0x0\t-\t000140bd\n";
+    let conv = convert_game_tsv("010000000000BEEF", tsv).expect("convert game.tsv with fps_plan");
+    assert_eq!(conv.patches_or_display.fpslocker_plan.len(), 2);
+}
+
+#[test]
+fn android_thread_tuning_is_launcher_metadata() {
+    let tsv = b"title_id\t010000000000BEEF\n\
+        program_id\t010000000000BEEF\n\
+        name\tSynthetic Game\n\
+        android_thread_tuning\tTB323FU\ta1b349c65f6ec42d252e16a25e36e507\n";
+    let conv = convert_game_tsv("010000000000BEEF", tsv).expect("convert game.tsv with android_thread_tuning");
+    assert_eq!(
+        conv.meta.android_thread_tuning,
+        [("TB323FU".to_string(), "a1b349c65f6ec42d252e16a25e36e507".to_string())]
+    );
+    assert_eq!(conv.bucket_counts[&KeyBucket::Meta], 1);
+    let bad = b"title_id\t010000000000BEEF\nandroid_thread_tuning\tTB323FU\n";
+    assert!(convert_game_tsv("010000000000BEEF", bad).is_err());
+}
+
+#[test]
 fn converts_real_game_tsv_profiles_when_env_set() {
     let Ok(raw_dir) = std::env::var("PEANUTS_GAMES_DIR") else {
         return;
