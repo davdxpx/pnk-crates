@@ -41,7 +41,7 @@ pub struct PnkFeedEntry {
     /// App features this version does not work without. Absent in a feed from before the field: `min_app_version` decides then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<Vec<String>>,
-    /// Earlier versions for apps that cannot use this one, newest first.
+    /// Earlier versions: for apps that cannot use this one, and for a player who wants one back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub older: Vec<OlderKit>,
     /// What this version and the ones before it changed, newest first.
@@ -49,7 +49,7 @@ pub struct PnkFeedEntry {
     pub changes: Vec<KitChanges>,
 }
 
-/// An earlier version of a kit that an app without the newest version's features can still use.
+/// An earlier version of a kit that can still be had.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OlderKit {
     pub kit_version: String,
@@ -73,11 +73,13 @@ pub struct KitChanges {
     pub lines: Vec<ChangeLine>,
 }
 
-/// One change: its kind (`new`, `fixed`, `changed`, ...) and what players get.
+/// One change: its kind (`new`, `fixed`, `changed`, ...), what players get, and the GitHub logins of who made it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeLine {
     pub kind: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
 }
 
 /// What the running app supports. With `features`, an entry's `needs` decide and its `min_app_version` is only words for
@@ -133,23 +135,31 @@ pub struct FeedAction {
     pub installed_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// The newest version of the kit when this app cannot use it; the entry itself is then the newest it can, if there is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub newest: Option<NewestKit>,
+    /// Every version the feed has, newest first. The entry itself is the first of them this app can use, or the newest when it
+    /// can use none.
+    #[serde(default)]
+    pub versions: Vec<KitVersion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<KitChanges>,
 }
 
-/// A kit version this app cannot use, and why.
+/// One version of a kit, as the running app sees it. One it cannot use yet can be fetched ahead, for the app that will.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NewestKit {
+pub struct KitVersion {
     pub kit_version: String,
+    pub engine_baseline: u32,
+    pub sha256: String,
+    pub download_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_app_version: Option<String>,
+    pub usable: bool,
     /// The features this app lacks; empty when something else stands in the way (`reason`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
-    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Pure evaluation report produced by [`filter_and_diff_feed`].
@@ -481,28 +491,8 @@ pub fn evaluate_feed(
         if tier_trimmed.is_empty() {
             return Err(format!("empty tier for feed entry {}", kit.title_id));
         }
-        let stop = blocked(
-            kit.engine_baseline,
-            kit.needs.as_deref(),
-            kit.min_app_version.as_deref(),
-            app,
-        );
-        let fallback = stop.as_ref().and_then(|_| {
-            let mut usable: Vec<&OlderKit> = kit
-                .older
-                .iter()
-                .filter(|o| blocked(o.engine_baseline, o.needs.as_deref(), o.min_app_version.as_deref(), app).is_none())
-                .collect();
-            usable.sort_by(|a, b| compare_semver(&b.kit_version, &a.kit_version).unwrap_or(Ordering::Equal));
-            usable.first().copied()
-        });
-        let newest = stop.as_ref().map(|b| NewestKit {
-            kit_version: kit.kit_version.clone(),
-            min_app_version: kit.min_app_version.clone(),
-            missing: b.missing.clone(),
-            reason: b.reason.clone(),
-        });
-        let pick = fallback.cloned().unwrap_or_else(|| OlderKit {
+        let mut all: Vec<OlderKit> = kit.older.clone();
+        all.push(OlderKit {
             kit_version: kit.kit_version.clone(),
             engine_baseline: kit.engine_baseline,
             core_api: kit.core_api,
@@ -512,10 +502,32 @@ pub fn evaluate_feed(
             size: kit.size,
             needs: kit.needs.clone(),
         });
+        all.sort_by(|a, b| compare_semver(&b.kit_version, &a.kit_version).unwrap_or(Ordering::Equal));
+        let mut stops: Vec<Option<Blocked>> = all
+            .iter()
+            .map(|v| blocked(v.engine_baseline, v.needs.as_deref(), v.min_app_version.as_deref(), app))
+            .collect();
+        let versions = all
+            .iter()
+            .zip(&stops)
+            .map(|(v, stop)| KitVersion {
+                kit_version: v.kit_version.clone(),
+                engine_baseline: v.engine_baseline,
+                sha256: v.sha256.clone(),
+                download_url: v.download_url.clone(),
+                size: v.size,
+                min_app_version: v.min_app_version.clone(),
+                usable: stop.is_none(),
+                missing: stop.as_ref().map(|b| b.missing.clone()).unwrap_or_default(),
+                reason: stop.as_ref().map(|b| b.reason.clone()),
+            })
+            .collect();
+        let at = stops.iter().position(Option::is_none).unwrap_or(0);
+        let (pick, stop) = (all.swap_remove(at), stops.swap_remove(at));
 
         let existing = installed_by_title.get(&tid_key).copied();
         let installed_version = existing.map(|i| i.kit_version.clone());
-        let (action, reason) = if let (Some(b), None) = (stop, fallback) {
+        let (action, reason) = if let Some(b) = stop {
             (b.action, Some(b.reason))
         } else if let Some(inst) = existing {
             if inst.kit_version == pick.kit_version && inst.sha256.eq_ignore_ascii_case(&pick.sha256) {
@@ -558,7 +570,7 @@ pub fn evaluate_feed(
             action,
             installed_version,
             reason,
-            newest,
+            versions,
             changes: kit.changes.clone(),
         });
     }
@@ -1063,16 +1075,16 @@ mod tests {
         // A build from source calls itself 0.1-bringup and has the feature.
         let dev = evaluate_feed(&m, &[], &app(&["kit.options", "kit.recommend"], "0.1-bringup")).unwrap();
         assert_eq!(dev.entries[0].action, FeedActionKind::Install);
-        assert!(dev.entries[0].newest.is_none());
+        assert!(dev.entries[0].versions[0].usable);
         // A release with a high enough number and without the feature does not get the kit.
         let lacks = evaluate_feed(&m, &[], &app(&["kit.recommend"], "0.9.0")).unwrap();
         assert_eq!(lacks.entries[0].action, FeedActionKind::RequiresNewerApp);
-        assert_eq!(lacks.entries[0].newest.as_ref().unwrap().missing, ["kit.options"]);
+        assert_eq!(lacks.entries[0].versions[0].missing, ["kit.options"]);
         // A feed from before the field: the version decides, as it did.
         let before = kit_with(None, serde_json::json!([]));
         let old = evaluate_feed(&before, &[], &app(&["kit.options"], "0.2.3")).unwrap();
         assert_eq!(old.entries[0].action, FeedActionKind::RequiresNewerApp);
-        assert!(old.entries[0].newest.as_ref().unwrap().missing.is_empty());
+        assert!(!old.entries[0].versions[0].usable && old.entries[0].versions[0].missing.is_empty());
     }
 
     #[test]
@@ -1083,8 +1095,10 @@ mod tests {
         let e = &evaluate_feed(&m, &[], &app).unwrap().entries[0];
         assert_eq!((e.kit_version.as_str(), e.action), ("1.1.0", FeedActionKind::Install));
         assert!(e.download_url.ends_with("odyssey-1.1.0.pnk") && e.sha256.starts_with('c'));
-        assert_eq!(e.newest.as_ref().unwrap().kit_version, "1.2.0");
-        assert_eq!(e.newest.as_ref().unwrap().min_app_version.as_deref(), Some("0.2.4"));
+        let seen: Vec<_> = e.versions.iter().map(|v| (v.kit_version.as_str(), v.usable)).collect();
+        assert_eq!(seen, [("1.2.0", false), ("1.1.0", true), ("1.0.0", true)]);
+        assert!(e.versions[0].download_url.ends_with("odyssey-1.2.0.pnk") && e.versions[0].sha256.starts_with('a'));
+        assert_eq!(e.versions[0].min_app_version.as_deref(), Some("0.2.4"));
 
         let have = |version: &str, sha: char| {
             [InstalledKitState {
@@ -1097,7 +1111,7 @@ mod tests {
         let same = &evaluate_feed(&m, &have("1.1.0", 'c'), &app).unwrap().entries[0];
         assert_eq!(same.action, FeedActionKind::UpToDate);
         assert!(
-            same.newest.is_some(),
+            !same.versions[0].usable,
             "the player still learns that 1.2.0 waits for a newer app"
         );
         // The newest kit is installed and the app went back: nothing older is pushed over it.

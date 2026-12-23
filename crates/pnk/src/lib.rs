@@ -11,7 +11,7 @@ pub mod ops;
 
 pub use feed::{
     AppSupport, ChangeLine, FIXES_KIT_ID, FeedAction, FeedActionKind, FeedEvaluationReport, FeedVerificationResult,
-    InstalledKitState, KitChanges, NewestKit, OlderKit, PnkFeedEntry, PnkFeedManifest, evaluate_feed,
+    InstalledKitState, KitChanges, KitVersion, OlderKit, PnkFeedEntry, PnkFeedManifest, evaluate_feed,
     filter_and_diff_feed, filter_and_diff_feed_for_app, verify_and_evaluate_feed, verify_and_filter_feed,
     verify_and_filter_feed_for_app, verify_and_filter_feed_json, verify_feed_signature,
 };
