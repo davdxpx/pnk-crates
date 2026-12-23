@@ -290,10 +290,10 @@ pub struct GpuPolicies {
     #[serde(default)]
     pub sb_gw: bool,
     /// The shaders of the frame's tail read no storage buffer past its declared size.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tail_declared_sizes: bool,
     /// The game goes on while the GPU still draws the end of its frame, unless the player's switch says otherwise.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tail_release: bool,
     #[serde(default)]
     pub fg_grid: bool,

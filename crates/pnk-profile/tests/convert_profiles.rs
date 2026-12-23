@@ -51,6 +51,8 @@ fn the_tail_keys_survive_the_round_trip() {
         ("tail_release\toff\n", (false, false)),
     ] {
         let toml = serialize_runtime_toml(&convert(rows).runtime).expect("serialize runtime.toml");
+        // A file says nothing of a key that is off, so the kits from before it keep their bytes.
+        assert_eq!(toml.contains("tail_"), want != (false, false), "{rows:?}");
         let again = parse_runtime_toml(toml.as_bytes()).expect("reparse runtime.toml");
         let gpu = &again.policies.gpu;
         assert_eq!((gpu.tail_declared_sizes, gpu.tail_release), want, "{rows:?}");
