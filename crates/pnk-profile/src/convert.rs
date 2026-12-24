@@ -81,6 +81,8 @@ pub struct CodeDisplayMigrationData {
     pub aspect_plan: Vec<String>,
     pub aspect: Vec<String>,
     pub window_fn: Vec<String>,
+    /// `name, label, description` rows titling the options of one `group=<name>`.
+    pub option_group: Vec<String>,
     pub option_patch: Vec<String>,
     pub ue_malloc: Vec<String>,
     pub ue_fps_cvar: Option<String>,
@@ -816,6 +818,17 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
             }
             "window_fn" => {
                 code_disp.window_fn.push(joined);
+                bump(KeyBucket::PatchesOrDisplay);
+            }
+            "option_group" => {
+                if vals.len() < 3 || vals[..3].iter().any(|v| v.trim().is_empty()) {
+                    return Err(ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: "option_group needs a name, a label and a description".into(),
+                    });
+                }
+                code_disp.option_group.push(joined);
                 bump(KeyBucket::PatchesOrDisplay);
             }
             "option_patch" => {

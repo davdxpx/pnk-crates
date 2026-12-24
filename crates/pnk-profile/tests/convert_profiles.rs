@@ -75,6 +75,20 @@ fn the_tail_keys_survive_the_round_trip() {
 }
 
 #[test]
+fn option_group_titles_its_options() {
+    let tsv = b"title_id\t010000000000BEEF\n\
+        program_id\t010000000000BEEF\n\
+        name\tSynthetic Game\n\
+        option_group\tdraw\tDraw distance\tHow far detail reaches.\n\
+        option\tDM_DRAW_FAR\tFar\tMore detail.\trestart group=draw\n";
+    let conv = convert_game_tsv("010000000000BEEF", tsv).expect("convert game.tsv with option_group");
+    assert_eq!(conv.patches_or_display.option_group.len(), 1);
+    assert_eq!(conv.runtime.options[0].group.as_deref(), Some("draw"));
+    let no_text = b"title_id\t010000000000BEEF\noption_group\tdraw\tDraw distance\n";
+    assert!(convert_game_tsv("010000000000BEEF", no_text).is_err());
+}
+
+#[test]
 fn d16_pass_end_is_a_shader_key() {
     let tsv = b"title_id\t010000000000BEEF\n\
         program_id\t010000000000BEEF\n\
