@@ -9,7 +9,7 @@ Copyright (C) 2026 davdxpx. Licensed under `GPL-3.0-only` (see [LICENSE](LICENSE
 Peanuts Native, Mistel and [peanuts-kits](https://github.com/davdxpx/peanuts-kits) read kits with this library. From 1.0.0 on, these stay as they are
 until a 2.0.0:
 
-- **The kit format `pnk/1`**: the archive, `kit.toml`, `pnk-runtime/1`, `pnk-compat/1`, `patch-ops/1`, `pnk-anchors/1`, and the signatures and certificates.
+- **The kit format `pnk/1`**: the archive, `kit.toml`, `pnk-runtime/1`, `pnk-compat/1`, `pnk-tests/1`, `patch-ops/1`, `pnk-anchors/1`, and the signatures and certificates.
   A kit that 1.0.0 opens opens with every 1.x, with the same digests and the same trust.
 - **The feed, version 1**: `feed.json`, its signature, and the answers about it. A feed that 1.0.0 reads is read by every 1.x.
 - **The public API** of `pnk`, `pnk-format`, `pnk-profile`, `pnk-patchops` and `pnk-keys`: names, signatures and what they do, the JSON of `pnk::ops`,
@@ -35,6 +35,7 @@ A 1.x release can add:
 | `runtime.toml` | a driver in `[driver_overrides]` | leaves its rows without effect |
 | `delegations.toml` | the role of an entry | leaves out that entry only (`DelegationsDoc::skipped_roles`) |
 | `kit.cert` | the role | gives no trust for it |
+| `feed.json` | a group of GPUs or a kind of driver | keeps it as text |
 | `feed.json` | an entry it cannot read | leaves out that entry and names it in `skipped` |
 | the kit | a module, a way to find shaders, a kind of patch or anchor, a `mem_mode` | refuses the kit. With `[abi] needs` the error's code is `needs_newer_app` |
 
@@ -60,6 +61,25 @@ only a signed kit may bring one that differs from the app's own.
 
 It is the same whether `delegations.toml` or a `kit.cert` in the kit names the role. A `kit.cert` only adds trust: one that expired, is for another
 title or cannot be read changes nothing for a key the reader knows. A revoked key is refused in every case.
+
+### How far a game was tried
+
+The feed says it for each game version of a kit (`builds`), and for each GPU and kind of driver someone tried it on (`gpus`). It comes out of test
+reports, `[[device_reports]]` in the `tests.toml` of the kit's catalog (`pnk-tests/1`). They are no part of the kit, so a new report is no new version.
+
+| Status | A report says it when |
+|---|---|
+| `verified` | the game was played, on exactly this version of the kit, for at least 10 minutes, and the log is linked |
+| `supported` | it was played: `perfect`, `playable` or `ingame` |
+| `experimental` | it started: `menus` or `boots` |
+| `broken` | it does not run: `broken` |
+| `untested` | there is no report |
+
+For one GPU and driver the newest report decides when it says `broken`, otherwise the best one. A game version has the best status of all its GPUs.
+A report of a later version of the kit does not count for an earlier one. In a kit from a file, `status` in `kit.toml` is all there is.
+
+`gpu_name` gives a GPU one name and its group, however the phone writes it. `driver_kind_of_id` and `driver_kind` give the kind of a driver, by its
+`VkDriverId` or by a text. An app that writes a report and the tool that reads it use the same functions.
 
 ### One reading of an archive
 

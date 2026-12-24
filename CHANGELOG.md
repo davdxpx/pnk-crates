@@ -8,6 +8,9 @@ The first stable version. Since the commit Peanuts Native 0.2.3 was developed wi
 
 - The feed and the probe report say how far each game version of a kit was played: `builds`, from `[builds."<version>"] status` in `kit.toml`. A feed
   without the field is read as before, and a status this library does not know counts as `untested`.
+- How far a game was tried is also said by GPU and kind of driver: `gpus` in each of `builds`, with the status `broken` for a game that does not run
+  there. `KitBuild::from_reports` works it out from test reports (`parse_test_reports`, `pnk-tests/1`), and `gpu_name`, `driver_kind` and
+  `driver_kind_of_id` name GPUs and drivers alike in the app and in the catalog.
 - `game.tsv`: the keys `d16_pass_end`, `option_group`, `tail_declared_sizes` and `tail_release` convert.
 - `KitManifest::build_order` keeps the order of `[builds]`. `BuildStatus::parse` and `BuildStatus::as_str` are public.
 - What a later version may add no longer breaks this one: unknown words in `kit.toml` and `compat.toml`, unknown roles in `delegations.toml`, unreadable
