@@ -5,13 +5,13 @@
 
 #![deny(unsafe_code)]
 
-pub mod anchors;
-pub mod patches;
+mod anchors;
+mod patches;
 
 pub use anchors::{AnchorEntry, AnchorKind, AnchorsManifest, parse_anchors, parse_anchors_with_capabilities};
 pub use patches::{
     AspectFormula, PatchManifest, PatchSite, RawCut, TypedPatch, TypedPatchOp, parse_byte_pattern, parse_hex_bytes,
-    parse_patches, parse_patches_with_capabilities, parse_site,
+    parse_patches, parse_patches_with_capabilities,
 };
 
 #[cfg(test)]
@@ -56,10 +56,11 @@ reason = "Test raw cut."
             }
         ));
 
-        let caps_no_raw = Capabilities {
-            typed_patches: true,
-            raw_code_cuts: false,
-            ..Capabilities::default()
+        let caps_no_raw = {
+            let mut v = Capabilities::default();
+            v.typed_patches = true;
+            v.raw_code_cuts = false;
+            v
         };
         assert_eq!(
             parse_patches_with_capabilities(toml, &caps_no_raw).unwrap_err().code,
@@ -95,9 +96,10 @@ pattern = "E0 03 1F AA ?? ?? ?? 94"
             parse_anchors_with_capabilities(toml, &caps_off).unwrap_err().code,
             "capability"
         );
-        let caps_on = Capabilities {
-            anchors: true,
-            ..Capabilities::default()
+        let caps_on = {
+            let mut v = Capabilities::default();
+            v.anchors = true;
+            v
         };
         let parsed = parse_anchors_with_capabilities(toml, &caps_on).unwrap();
         assert_eq!(parsed.anchors.len(), 1);

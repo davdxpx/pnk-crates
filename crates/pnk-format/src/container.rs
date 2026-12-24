@@ -3,7 +3,7 @@
 
 //! Strict untrusted `.pnk` v1 ZIP container reader, writer (for tests/tools), and canonical module digest calculator.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crc32fast::Hasher as Crc32;
 use miniz_oxide::deflate::compress_to_vec;
@@ -17,7 +17,9 @@ use crate::guard::validate_zero_game_data;
 pub const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum total unpacked bytes across all archive entries (256 MiB).
 pub const MAX_UNPACKED_BYTES: usize = 256 * 1024 * 1024;
-/// Maximum unpacked bytes for any single manifest, TOML, signature, or TSV entry outside `shaders/` (16 MiB).
+/// Maximum unpacked bytes of any `.toml` file, `kit.sig` and `kit.cert` (1 MiB): parsing takes many times the size in memory.
+pub const MAX_TOML_BYTES: usize = 1024 * 1024;
+/// Maximum unpacked bytes for any single TSV entry outside `shaders/` (16 MiB).
 pub const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum uncompressed size of one shader table (`shaders/**.tsv`). The tables are data the packer reads, never parsed here, and a
 /// large game's shader map passes 16 MiB; the archive's own limits (MAX_ARCHIVE_BYTES packed, MAX_UNPACKED_BYTES in all) still bound them.
@@ -28,7 +30,7 @@ pub const MAX_ENTRIES: usize = 4096;
 pub const MAX_PATH_BYTES: usize = 512;
 
 /// Recognized top-level module names in a `.pnk` archive.
-pub const KNOWN_MODULES: [&str; 10] = [
+pub const KNOWN_MODULES: &[&str] = &[
     "profile", "shaders", "seeds", "display", "presets", "ux", "content", "compat", "mods", "readers",
 ];
 
@@ -69,15 +71,10 @@ pub fn is_compat_file(name: &str) -> bool {
         .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
 }
 
-/// Validates a `.pnk` archive entry path (forbids traversal, backslashes, leading slashes, control chars).
+/// Validates a `.pnk` archive entry path: parts of ASCII letters, digits, `.`, `_` and `-`, none ending in a dot. Such a name is the
+/// same file on every system a kit is unpacked on.
 pub fn is_valid_entry_path(path: &str, allow_dir_slash: bool) -> bool {
     if path.is_empty() || path.len() > MAX_PATH_BYTES {
-        return false;
-    }
-    if path.contains('\\') || path.starts_with('/') {
-        return false;
-    }
-    if path.bytes().any(|b| b < 0x20 || b == 0x7F) {
         return false;
     }
     let trimmed = if allow_dir_slash {
@@ -85,12 +82,46 @@ pub fn is_valid_entry_path(path: &str, allow_dir_slash: bool) -> bool {
     } else {
         path
     };
-    if trimmed.is_empty() {
-        return false;
+    trimmed.split('/').all(|seg| {
+        !seg.is_empty() && !seg.ends_with('.') && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
+}
+
+/// The paths of an archive, none of which may meet another once unpacked where upper and lower case are the same: not as a
+/// file, and not as the folder of another file.
+#[derive(Default)]
+struct PathSet {
+    files: HashSet<String>,
+    /// In lower case, and as the first file below it writes it.
+    folders: HashMap<String, String>,
+}
+
+impl PathSet {
+    fn add(&mut self, path: &str) -> Result<(), PnkError> {
+        let name = path.to_ascii_lowercase();
+        let twice = || {
+            PnkError::new(
+                "zip",
+                format!("duplicate entry {path:?} (upper and lower case count as the same)"),
+            )
+        };
+        for (i, _) in name.match_indices('/') {
+            if self.files.contains(&name[..i]) {
+                return Err(twice());
+            }
+            let written = self
+                .folders
+                .entry(name[..i].to_string())
+                .or_insert_with(|| path[..i].to_string());
+            if *written != path[..i] {
+                return Err(twice());
+            }
+        }
+        if self.folders.contains_key(&name) || !self.files.insert(name) {
+            return Err(twice());
+        }
+        Ok(())
     }
-    trimmed
-        .split('/')
-        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 /// Computes the canonical SHA-256 hex digest of a sorted `(path, bytes)` list for one module.
@@ -131,6 +162,7 @@ pub fn canonical_tree_digest(files: &[(&str, &[u8])]) -> Result<BTreeMap<String,
 
 /// Unpacked and structurally validated `.pnk` container.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PnkContainer {
     pub entries: BTreeMap<String, Vec<u8>>,
 }
@@ -214,23 +246,19 @@ fn le_u32(b: &[u8], off: usize) -> Result<u32, PnkError> {
         .ok_or_else(|| PnkError::new("zip", "truncated u32 in ZIP header"))
 }
 
+/// The end record, the archive's last 22 bytes: with a comment behind it, two readers could take two different end records.
 fn find_eocd(data: &[u8]) -> Result<usize, PnkError> {
     if data.len() < 22 {
         return Err(PnkError::new("zip", "file smaller than ZIP end-of-central-directory"));
     }
-    let min_off = data.len().saturating_sub(22 + 0xFFFF);
-    for pos in (min_off..=data.len() - 22).rev() {
-        if &data[pos..pos + 4] == b"PK\x05\x06" {
-            let comment_len = u16::from_le_bytes([data[pos + 20], data[pos + 21]]) as usize;
-            if pos + 22 + comment_len == data.len() {
-                return Ok(pos);
-            }
-        }
+    let pos = data.len() - 22;
+    if &data[pos..pos + 4] != b"PK\x05\x06" || data[pos + 20..] != [0, 0] {
+        return Err(PnkError::new(
+            "zip",
+            "the archive must end with a ZIP end-of-central-directory without a comment",
+        ));
     }
-    Err(PnkError::new(
-        "zip",
-        "missing or malformed ZIP end-of-central-directory",
-    ))
+    Ok(pos)
 }
 
 fn parse_central_directory(data: &[u8]) -> Result<Vec<CdEntry>, PnkError> {
@@ -247,8 +275,11 @@ fn parse_central_directory(data: &[u8]) -> Result<Vec<CdEntry>, PnkError> {
     let cd_end = cd_offset
         .checked_add(cd_size)
         .ok_or_else(|| PnkError::new("zip", "central directory overflow"))?;
-    if cd_end > eocd {
-        return Err(PnkError::new("zip", "central directory extends past EOCD"));
+    if cd_end != eocd {
+        return Err(PnkError::new(
+            "zip",
+            "the central directory must end where the end record begins",
+        ));
     }
 
     let mut out = Vec::with_capacity(total_entries as usize);
@@ -268,14 +299,15 @@ fn parse_central_directory(data: &[u8]) -> Result<Vec<CdEntry>, PnkError> {
         let comment_len = le_u16(data, pos + 32)? as usize;
         let disk_start = le_u16(data, pos + 34)?;
         let local_offset = le_u32(data, pos + 42)?;
+        if extra_len != 0 || comment_len != 0 {
+            return Err(PnkError::new("zip", "extra fields and entry comments are forbidden"));
+        }
         if disk_start != 0 {
             return Err(PnkError::new("zip", "multi-disk central directory entry refused"));
         }
         let name_start = pos + 46;
         let next_pos = name_start
             .checked_add(name_len)
-            .and_then(|v| v.checked_add(extra_len))
-            .and_then(|v| v.checked_add(comment_len))
             .ok_or_else(|| PnkError::new("zip", "central directory record overflow"))?;
         if next_pos > cd_end {
             return Err(PnkError::new("zip", "truncated central directory record"));
@@ -306,15 +338,24 @@ pub fn is_shader_table(path: &str) -> bool {
     path.starts_with("shaders/") && path.ends_with(".tsv")
 }
 
-fn is_manifest_or_tsv(path: &str) -> bool {
-    path == "kit.sig" || path == "kit.cert" || path.ends_with(".toml") || path.ends_with(".tsv")
+/// The most bytes the file `path` of a kit may unpack to.
+pub fn max_entry_bytes(path: &str) -> usize {
+    if path == "kit.sig" || path == "kit.cert" || path.ends_with(".toml") {
+        MAX_TOML_BYTES
+    } else if is_shader_table(path) {
+        MAX_TABLE_BYTES
+    } else if path.ends_with(".tsv") {
+        MAX_MANIFEST_BYTES
+    } else {
+        MAX_UNPACKED_BYTES
+    }
 }
 
 fn read_checked_entry(
     data: &[u8],
     cd_end_limit: usize,
     entry: &CdEntry,
-    occupied: &mut Vec<(usize, usize)>,
+    data_end: &mut usize,
     total_unpacked: &mut usize,
 ) -> Result<Vec<u8>, PnkError> {
     if entry.ver_needed > 63 {
@@ -323,10 +364,12 @@ fn read_checked_entry(
             format!("{}: ZIP version {} > 63 unsupported", entry.name, entry.ver_needed),
         ));
     }
-    if (entry.flags & 0x01) != 0 || (entry.flags & 0x20) != 0 || (entry.flags & 0x40) != 0 {
+    // Bits 1 and 2 name the deflate level, bit 11 a UTF-8 name. Any other changes how the entry is read: encryption, a patch, or
+    // sizes behind the data.
+    if entry.flags & !0x0806 != 0 {
         return Err(PnkError::new(
             "zip",
-            format!("{}: encrypted or patched entries are forbidden", entry.name),
+            format!("{}: ZIP flags {:#06x} are forbidden", entry.name, entry.flags),
         ));
     }
     if entry.method != 0 && entry.method != 8 {
@@ -341,13 +384,7 @@ fn read_checked_entry(
             format!("{}: stored entry size mismatch", entry.name),
         ));
     }
-    let single_limit = if is_shader_table(&entry.name) {
-        MAX_TABLE_BYTES
-    } else if is_manifest_or_tsv(&entry.name) {
-        MAX_MANIFEST_BYTES
-    } else {
-        MAX_UNPACKED_BYTES
-    };
+    let single_limit = max_entry_bytes(&entry.name);
     let remaining = MAX_UNPACKED_BYTES.saturating_sub(*total_unpacked);
     let limit = single_limit.min(remaining);
     if (entry.uncomp_size as usize) > limit {
@@ -357,7 +394,14 @@ fn read_checked_entry(
         ));
     }
 
+    // Entry follows entry in the directory's order, so every byte of the archive is one that is read.
     let lfh = entry.local_offset as usize;
+    if lfh != *data_end {
+        return Err(PnkError::new(
+            "zip",
+            format!("{}: starts at {lfh}, the data before it ends at {data_end}", entry.name),
+        ));
+    }
     let lfh_hdr_end = lfh
         .checked_add(30)
         .ok_or_else(|| PnkError::new("zip", "local header overflow"))?;
@@ -381,10 +425,19 @@ fn read_checked_entry(
             ),
         ));
     }
-    if lfh_method != entry.method || (lfh_flags & 0x01) != 0 || (lfh_flags & 0x20) != 0 || (lfh_flags & 0x40) != 0 {
+    let same = lfh_method == entry.method
+        && lfh_flags == entry.flags
+        && le_u32(data, lfh + 14)? == entry.crc32
+        && le_u32(data, lfh + 18)? == entry.comp_size
+        && le_u32(data, lfh + 22)? == entry.uncomp_size
+        && lfh_extra_len == 0;
+    if !same {
         return Err(PnkError::new(
             "zip",
-            format!("{}: local header flags/method mismatch", entry.name),
+            format!(
+                "{}: the local header says something else than the central directory",
+                entry.name
+            ),
         ));
     }
     let lfh_name_end = lfh_hdr_end
@@ -402,9 +455,7 @@ fn read_checked_entry(
             format!("{}: local header filename differs from central directory", entry.name),
         ));
     }
-    let payload_start = lfh_name_end
-        .checked_add(lfh_extra_len)
-        .ok_or_else(|| PnkError::new("zip", "local header overflow"))?;
+    let payload_start = lfh_name_end;
     let payload_end = payload_start
         .checked_add(entry.comp_size as usize)
         .ok_or_else(|| PnkError::new("zip", "payload range overflow"))?;
@@ -414,15 +465,7 @@ fn read_checked_entry(
             format!("{}: payload extends past end of data area", entry.name),
         ));
     }
-    for &(s, e) in occupied.iter() {
-        if lfh < e && s < payload_end {
-            return Err(PnkError::new(
-                "zip",
-                format!("{}: overlapping ZIP entry byte range", entry.name),
-            ));
-        }
-    }
-    occupied.push((lfh, payload_end));
+    *data_end = payload_end;
 
     let raw = &data[payload_start..payload_end];
     let unpacked = if entry.method == 0 {
@@ -529,73 +572,38 @@ pub fn open_container(data: &[u8]) -> Result<PnkContainer, PnkError> {
     let cd_offset = le_u32(data, eocd + 16)? as usize;
 
     let mut entries = BTreeMap::new();
-    let mut seen_dirs = HashSet::new();
-    let mut occupied = Vec::with_capacity(cd_entries.len());
+    let mut paths = PathSet::default();
+    let mut data_end = 0usize;
     let mut total_unpacked = 0usize;
-    let mut file_count = 0usize;
+    if cd_entries.len() > MAX_ENTRIES {
+        return Err(PnkError::new("size", format!("archive exceeds {MAX_ENTRIES} entries")));
+    }
 
     for e in &cd_entries {
-        if e.name.ends_with('/') {
-            if !is_valid_entry_path(&e.name, true) {
-                return Err(PnkError::new("path", format!("invalid directory path {:?}", e.name)));
-            }
-            if e.comp_size != 0 || e.uncomp_size != 0 {
-                return Err(PnkError::new(
-                    "zip",
-                    format!("directory entry {:?} must have zero size", e.name),
-                ));
-            }
-            if !seen_dirs.insert(e.name.clone()) {
-                return Err(PnkError::new("zip", format!("duplicate directory entry {:?}", e.name)));
-            }
-            continue;
-        }
-        if !is_valid_entry_path(&e.name, false) {
+        let is_dir = e.name.ends_with('/');
+        if !is_valid_entry_path(&e.name, is_dir) {
             return Err(PnkError::new("path", format!("invalid entry path {:?}", e.name)));
         }
-        validate_zero_game_data(&e.name)?;
-        file_count += 1;
-        if file_count > MAX_ENTRIES {
+        if is_dir && (e.comp_size != 0 || e.uncomp_size != 0) {
             return Err(PnkError::new(
-                "size",
-                format!("archive exceeds {} entries", MAX_ENTRIES),
+                "zip",
+                format!("directory entry {:?} must have zero size", e.name),
             ));
         }
-        if entries.contains_key(&e.name) {
-            return Err(PnkError::new("zip", format!("duplicate entry {:?}", e.name)));
+        validate_zero_game_data(&e.name)?;
+        if !is_dir {
+            paths.add(&e.name)?;
         }
-        if e.name == "kit.sig" {
-            let expected_sig_offset = occupied
-                .first()
-                .map(|&(_, end)| end)
-                .ok_or_else(|| PnkError::new("zip", "kit.toml must precede kit.sig"))?;
-            if (e.local_offset as usize) != expected_sig_offset {
-                return Err(PnkError::new(
-                    "zip",
-                    format!(
-                        "kit.sig local offset {} must immediately follow kit.toml end {}",
-                        e.local_offset, expected_sig_offset
-                    ),
-                ));
-            }
+        let bytes = read_checked_entry(data, cd_offset, e, &mut data_end, &mut total_unpacked)?;
+        if !is_dir {
+            entries.insert(e.name.clone(), bytes);
         }
-        if e.name == "kit.cert" {
-            let expected_cert_offset = occupied
-                .get(1)
-                .map(|&(_, end)| end)
-                .ok_or_else(|| PnkError::new("zip", "kit.sig must precede kit.cert"))?;
-            if (e.local_offset as usize) != expected_cert_offset {
-                return Err(PnkError::new(
-                    "zip",
-                    format!(
-                        "kit.cert local offset {} must immediately follow kit.sig end {}",
-                        e.local_offset, expected_cert_offset
-                    ),
-                ));
-            }
-        }
-        let bytes = read_checked_entry(data, cd_offset, e, &mut occupied, &mut total_unpacked)?;
-        entries.insert(e.name.clone(), bytes);
+    }
+    if data_end != cd_offset {
+        return Err(PnkError::new(
+            "zip",
+            "bytes between the last entry and the central directory",
+        ));
     }
 
     Ok(PnkContainer { entries })
@@ -613,10 +621,12 @@ pub fn build_pnk_zip_with_cert(
     if kit_cert.is_some() && kit_sig.is_none() {
         return Err(PnkError::new("zip", "kit.cert requires kit.sig"));
     }
+    let mut paths = PathSet::default();
     for &(name, _, _) in payload_entries {
         if !is_valid_entry_path(name, false) {
             return Err(PnkError::new("path", format!("invalid entry path {name:?}")));
         }
+        paths.add(name)?;
         if name == "kit.toml" || name == "kit.sig" || name == "kit.cert" {
             return Err(PnkError::new(
                 "zip",

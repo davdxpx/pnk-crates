@@ -5,21 +5,28 @@
 
 use std::collections::BTreeMap;
 
-use pnk_format::manifest::{opt_str, opt_table, req_str, req_table};
-use pnk_format::{PnkError, parse_strict_toml};
+use pnk_format::PnkError;
+use pnk_format::internal::{opt_str, opt_table, parse_strict_toml, req_str, req_table};
 use serde::{Deserialize, Deserializer, Serialize};
 use toml::Value;
 
 /// Supported engine families in `[engine].family`.
 pub const ENGINE_FAMILIES: &[&str] = &[
     "sead",
+    "nintendo_sead",
     "unity_2018",
     "unity_2020",
+    "unity_modern",
+    "ue3",
     "ue4",
     "ue5",
     "monolith",
     "re_engine",
     "ktgl",
+    "game_freak",
+    "platinum",
+    "dotnet_monogame",
+    "guest_vk_spirv",
     "custom",
 ];
 
@@ -46,6 +53,7 @@ pub fn is_valid_driver_backend(backend: &str) -> bool {
 
 /// Engine family / curated preset classification (`02-CORE-KIT-CONTRACT-AND-BASELINES.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EngineSpec {
     #[serde(default = "default_family")]
     pub family: String,
@@ -71,6 +79,7 @@ impl Default for EngineSpec {
 
 /// Horizon / game memory layout (`[memory]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemorySpec {
     #[serde(default = "default_mem_reserve")]
     pub mem_reserve: u64,
@@ -150,6 +159,7 @@ impl Default for MemorySpec {
 
 /// Frame pacing defaults (`[pacing]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PacingSpec {
     #[serde(default)]
     pub fps_limit: u16,
@@ -199,6 +209,7 @@ impl Default for PacingSpec {
 
 /// Display & boot presentation defaults (`[display_defaults]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DisplayDefaults {
     #[serde(default = "default_op_mode")]
     pub op_mode: String,
@@ -254,6 +265,7 @@ impl Default for DisplayDefaults {
 
 /// GPU replay subsystem policies (`[policies.gpu]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GpuPolicies {
     #[serde(default = "default_std")]
     pub tex_residency: String,
@@ -304,7 +316,7 @@ pub struct GpuPolicies {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tex_residency_mb: Option<u32>,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub extra: BTreeMap<String, Value>,
+    pub(crate) extra: BTreeMap<String, Value>,
 }
 
 fn default_std() -> String {
@@ -371,6 +383,7 @@ impl Default for GpuPolicies {
 
 /// NVN frontend subsystem policies (`[policies.nvn]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NvnPolicies {
     #[serde(default = "default_worker")]
     pub replay_threading: String,
@@ -379,7 +392,7 @@ pub struct NvnPolicies {
     #[serde(default = "default_true")]
     pub vconv_range: bool,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub extra: BTreeMap<String, Value>,
+    pub(crate) extra: BTreeMap<String, Value>,
 }
 
 fn default_worker() -> String {
@@ -402,6 +415,7 @@ impl Default for NvnPolicies {
 
 /// Host kernel/SDK policies (`[policies.host]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct HostPolicies {
     #[serde(default = "default_power_save")]
     pub thread_pacing: String,
@@ -420,7 +434,7 @@ pub struct HostPolicies {
     #[serde(default)]
     pub ikb_word_guard: bool,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub extra: BTreeMap<String, Value>,
+    pub(crate) extra: BTreeMap<String, Value>,
 }
 
 fn default_power_save() -> String {
@@ -451,6 +465,7 @@ impl Default for HostPolicies {
 
 /// Power / thermal policies (`[policies.power]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PowerPolicies {
     #[serde(default = "default_off")]
     pub gpu_floor: String,
@@ -461,7 +476,7 @@ pub struct PowerPolicies {
     #[serde(default)]
     pub thermal_cap_30fps: bool,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub extra: BTreeMap<String, Value>,
+    pub(crate) extra: BTreeMap<String, Value>,
 }
 
 fn default_hint_only() -> String {
@@ -482,6 +497,7 @@ impl Default for PowerPolicies {
 
 /// Grouped subsystem policies (`[policies]`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PoliciesSpec {
     #[serde(default)]
     pub gpu: GpuPolicies,
@@ -495,6 +511,7 @@ pub struct PoliciesSpec {
 
 /// Driver / GPU predicate (`[[driver_rules]]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DriverPredicate {
     #[serde(default)]
     pub any: bool,
@@ -516,6 +533,7 @@ pub struct DriverPredicate {
 
 /// Declarative driver recommendation or option toggle rule (`[[driver_rules]]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DriverRule {
     #[serde(default)]
     pub when: DriverPredicate,
@@ -531,6 +549,7 @@ pub struct DriverRule {
 
 /// Player-facing per-game toggle (`[[options]]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GameOption {
     pub id: String,
     pub label: String,
@@ -555,6 +574,7 @@ fn default_restart() -> String {
 
 /// Launch / identity metadata kept in `play` scope (`[metadata]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ProfileMetadata {
     #[serde(default)]
     pub title_id: String,
@@ -643,6 +663,7 @@ where
 
 /// Complete `profile/runtime.toml` (`pnk-runtime/1`) specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RuntimeProfile {
     pub format: String,
     #[serde(default)]
@@ -736,8 +757,7 @@ fn validate_driver_overrides_table(
 
 /// Parses and validates `profile/runtime.toml` (`pnk-runtime/1`).
 pub fn parse_runtime_toml(bytes: &[u8]) -> Result<RuntimeProfile, PnkError> {
-    let doc = parse_strict_toml(bytes, "pnk-runtime/1", "profile/runtime.toml")?;
-    let _ = validate_driver_overrides_table(&doc)?;
+    parse_strict_toml(bytes, "pnk-runtime/1", "profile/runtime.toml")?;
     let text = std::str::from_utf8(bytes).map_err(|e| PnkError::new("encoding", format!("{e}")))?;
     let parsed: RuntimeProfile =
         toml::from_str(text).map_err(|e| PnkError::new("toml", format!("profile/runtime.toml: {e}")))?;
@@ -750,7 +770,7 @@ pub fn parse_runtime_toml(bytes: &[u8]) -> Result<RuntimeProfile, PnkError> {
     if let Some(mode) = parsed.memory.mem_mode.as_deref()
         && !is_valid_mem_mode(mode)
     {
-        return Err(PnkError::new(
+        return Err(PnkError::unknown_word(
             "schema:memory.mem_mode",
             format!("unknown mem_mode {mode:?}"),
         ));
@@ -759,19 +779,13 @@ pub fn parse_runtime_toml(bytes: &[u8]) -> Result<RuntimeProfile, PnkError> {
     validate_extra_scalars(&parsed.policies.nvn.extra, "nvn")?;
     validate_extra_scalars(&parsed.policies.host.extra, "host")?;
     validate_extra_scalars(&parsed.policies.power.extra, "power")?;
-    for backend in parsed.driver_overrides.keys() {
-        if !is_valid_driver_backend(backend) {
-            return Err(PnkError::new(
-                "schema:driver_overrides",
-                format!("unknown GPU driver backend {backend:?}"),
-            ));
-        }
-    }
+    // Overrides for a driver this library does not know stay without effect: no phone it runs on has that driver.
     Ok(parsed)
 }
 
 /// Memory sizing facts declared under `[memory]` in `profile/runtime.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct RuntimeMemory {
     pub app_pool_bytes: Option<u64>,
     pub heap_size_bytes: Option<u64>,
@@ -781,6 +795,7 @@ pub struct RuntimeMemory {
 
 /// Typed runtime policy configuration parsed from `profile/runtime.toml` (`pnk-runtime/1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RuntimeConfig {
     pub engine_family: String,
     pub engine_preset: Option<String>,
@@ -1046,10 +1061,8 @@ PNK_LEGACY = "1"
 
         let bad_backend =
             b"format = \"pnk-runtime/1\"\n[engine]\nfamily = \"sead\"\n[driver_overrides.unknown_gpu]\nx = 1\n";
-        assert_eq!(
-            parse_runtime_toml(bad_backend).unwrap_err().code,
-            "schema:driver_overrides"
-        );
+        // The app's reader takes it for a driver from later, the editor's says so.
+        assert!(parse_runtime_toml(bad_backend).is_ok());
         assert_eq!(
             parse_runtime_config(bad_backend).unwrap_err().code,
             "schema:driver_overrides"

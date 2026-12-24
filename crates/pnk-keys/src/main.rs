@@ -204,13 +204,11 @@ fn grant(
     until: String,
     note: Option<String>,
 ) -> Result<Grant> {
-    Ok(Grant {
-        pubkey: dir.resolve_pubkey(key)?,
-        role,
-        title_ids: titles,
-        valid_from: today_utc(),
-        expires_at: until,
-        note,
+    Ok({
+        let mut v = Grant::new(dir.resolve_pubkey(key)?, role, today_utc(), until);
+        v.title_ids = titles;
+        v.note = note;
+        v
     })
 }
 

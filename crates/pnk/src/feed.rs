@@ -11,12 +11,86 @@ use pnk_format::{BuildStatus, KitManifest};
 use serde::{Deserialize, Serialize};
 
 /// Top-level JSON manifest describing available `.pnk` kits on a feed channel.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RawManifest")]
+#[non_exhaustive]
 pub struct PnkFeedManifest {
     pub version: u32,
     pub channel: String,
     pub generated_at: String,
+    /// Grows with every feed, so a reader can refuse one older than it has seen. 0 in a feed from before the field.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub serial: u64,
     pub kits: Vec<PnkFeedEntry>,
+    /// Entries that could not be read. They are not part of the file.
+    #[serde(skip_serializing)]
+    pub skipped: Vec<SkippedKit>,
+}
+
+/// A feed entry this library cannot use, and why. The others are not affected.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkippedKit {
+    /// The entry's title ID as the feed has it, empty when it has none.
+    pub title_id: String,
+    pub reason: String,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+#[derive(Deserialize)]
+struct RawManifest {
+    version: u32,
+    channel: String,
+    generated_at: String,
+    #[serde(default)]
+    serial: u64,
+    kits: Vec<serde_json::Value>,
+}
+
+impl PnkFeedManifest {
+    /// A feed to write.
+    pub fn new(
+        channel: impl Into<String>,
+        generated_at: impl Into<String>,
+        serial: u64,
+        kits: Vec<PnkFeedEntry>,
+    ) -> Self {
+        Self {
+            version: 1,
+            channel: channel.into(),
+            generated_at: generated_at.into(),
+            serial,
+            kits,
+            skipped: Vec::new(),
+        }
+    }
+}
+
+impl From<RawManifest> for PnkFeedManifest {
+    fn from(raw: RawManifest) -> Self {
+        let (mut kits, mut skipped) = (Vec::with_capacity(raw.kits.len()), Vec::new());
+        for v in raw.kits {
+            let title_id = v.get("title_id").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            match serde_json::from_value(v) {
+                Ok(kit) => kits.push(kit),
+                Err(e) => skipped.push(SkippedKit {
+                    title_id,
+                    reason: e.to_string(),
+                }),
+            }
+        }
+        Self {
+            version: raw.version,
+            channel: raw.channel,
+            generated_at: raw.generated_at,
+            serial: raw.serial,
+            kits,
+            skipped,
+        }
+    }
 }
 
 /// Well-known cross-game fix kit ID accepted in signed feeds alongside 16-hex title IDs.
@@ -24,6 +98,7 @@ pub const FIXES_KIT_ID: &str = "fixes";
 
 /// Single kit advertisement inside a [`PnkFeedManifest`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PnkFeedEntry {
     pub title_id: String,
     pub name: String,
@@ -55,6 +130,7 @@ pub struct PnkFeedEntry {
 
 /// An earlier version of a kit that can still be had.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OlderKit {
     pub kit_version: String,
     pub engine_baseline: u32,
@@ -74,6 +150,7 @@ pub struct OlderKit {
 
 /// One game version a kit builds and how far it was played with that kit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KitBuild {
     pub version: String,
     /// In a feed, a status this library does not know counts as untested.
@@ -82,6 +159,13 @@ pub struct KitBuild {
 }
 
 impl KitBuild {
+    pub fn new(version: impl Into<String>, status: BuildStatus) -> Self {
+        Self {
+            version: version.into(),
+            status,
+        }
+    }
+
     /// The game versions of a kit, in `kit.toml`'s order.
     pub fn of(m: &KitManifest) -> Vec<Self> {
         m.build_order
@@ -110,7 +194,8 @@ mod build_status {
 }
 
 /// One version's lines for players.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KitChanges {
     pub version: String,
     pub date: String,
@@ -118,7 +203,8 @@ pub struct KitChanges {
 }
 
 /// One change: its kind (`new`, `fixed`, `changed`, ...), what players get, and the GitHub logins of who made it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ChangeLine {
     pub kind: String,
     pub text: String,
@@ -129,6 +215,7 @@ pub struct ChangeLine {
 /// What the running app supports. With `features`, an entry's `needs` decide and its `min_app_version` is only words for
 /// players; an entry without `needs`, or an app that gives no features, falls back to `version`.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct AppSupport<'a> {
     pub epoch_floor: u32,
     pub epoch_current: u32,
@@ -136,8 +223,21 @@ pub struct AppSupport<'a> {
     pub version: Option<&'a str>,
 }
 
+impl<'a> AppSupport<'a> {
+    /// An app with these epochs and features; its version stays unsaid.
+    pub fn new(epoch_floor: u32, epoch_current: u32, features: &'a [&'a str]) -> Self {
+        Self {
+            epoch_floor,
+            epoch_current,
+            features: Some(features),
+            version: None,
+        }
+    }
+}
+
 /// Local installed kit state supplied by the launcher or CLI for feed diffing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct InstalledKitState {
     pub title_id: String,
     pub kit_version: String,
@@ -145,9 +245,26 @@ pub struct InstalledKitState {
     pub engine_baseline: u32,
 }
 
+impl InstalledKitState {
+    pub fn new(
+        title_id: impl Into<String>,
+        kit_version: impl Into<String>,
+        sha256: impl Into<String>,
+        engine_baseline: u32,
+    ) -> Self {
+        Self {
+            title_id: title_id.into(),
+            kit_version: kit_version.into(),
+            sha256: sha256.into(),
+            engine_baseline,
+        }
+    }
+}
+
 /// Classification of a feed entry relative to local installed state and engine epoch bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FeedActionKind {
     Install,
     Update,
@@ -159,6 +276,7 @@ pub enum FeedActionKind {
 
 /// Evaluated action record for a single feed kit entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FeedAction {
     pub title_id: String,
     pub name: String,
@@ -192,6 +310,7 @@ pub struct FeedAction {
 
 /// One version of a kit, as the running app sees it. One it cannot use yet can be fetched ahead, for the app that will.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KitVersion {
     pub kit_version: String,
     pub engine_baseline: u32,
@@ -214,21 +333,32 @@ pub struct KitVersion {
 
 /// Pure evaluation report produced by [`filter_and_diff_feed`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FeedEvaluationReport {
     pub channel: String,
     pub generated_at: String,
+    #[serde(default)]
+    pub serial: u64,
     pub entries: Vec<FeedAction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedKit>,
 }
 
 /// Full JSON response payload returned by [`verify_and_filter_feed`] and JNI/CLI wrappers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FeedVerificationResult {
     pub ok: bool,
     pub error: Option<String>,
     pub signature_verified: bool,
     pub channel: String,
     pub generated_at: String,
+    #[serde(default)]
+    pub serial: u64,
     pub entries: Vec<FeedAction>,
+    /// Entries of the feed left out because they cannot be read or used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedKit>,
 }
 
 fn is_exact_hex(s: &str, expected_len: usize) -> bool {
@@ -247,43 +377,61 @@ fn normalize_feed_kit_id(s: &str) -> String {
     }
 }
 
-fn parse_semver_quad(raw: &str) -> Option<(u64, u64, u64, u64, bool)> {
-    let trimmed = raw.trim();
-    let stripped = trimmed
-        .strip_prefix('v')
-        .or_else(|| trimmed.strip_prefix('V'))
-        .unwrap_or(trimmed);
-    if stripped.is_empty() {
-        return None;
-    }
-    let (core, is_release) = match stripped.split_once('-') {
-        Some((c, _pre)) => (c, false),
-        None => (stripped, true),
-    };
-    let mut parts = core.split('.');
-    let major: u64 = parts.next()?.parse().ok()?;
-    let minor: u64 = match parts.next() {
-        Some(p) => p.parse().ok()?,
-        None => 0,
-    };
-    let patch: u64 = match parts.next() {
-        Some(p) => p.parse().ok()?,
-        None => 0,
-    };
-    let hotfix: u64 = match parts.next() {
-        Some(p) => p.parse().ok()?,
-        None => 0,
-    };
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((major, minor, patch, hotfix, is_release))
+/// A number of a version as its digits without leading zeros: ordered by length, then as text. No size limit.
+type Digits = (usize, String);
+
+fn digits(s: &str) -> Option<Digits> {
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| {
+        let d = s.trim_start_matches('0');
+        (d.len(), d.to_string())
+    })
 }
 
-fn compare_semver(lhs: &str, rhs: &str) -> Option<Ordering> {
-    let a = parse_semver_quad(lhs)?;
-    let b = parse_semver_quad(rhs)?;
-    Some(a.cmp(&b))
+/// One dot-separated part of a pre-release: a number is below a word.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PrePart {
+    Number(Digits),
+    Word(String),
+}
+
+/// A version's place in the order of SemVer: its numbers (any count, missing ones are 0), then a pre-release below the release
+/// itself. A build part (`+...`) does not count.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct VersionKey {
+    numbers: Vec<Digits>,
+    release: bool,
+    pre: Vec<PrePart>,
+}
+
+impl VersionKey {
+    fn parse(raw: &str) -> Option<Self> {
+        let t = raw.trim();
+        let t = t.strip_prefix(['v', 'V']).unwrap_or(t);
+        let t = t.split_once('+').map_or(t, |(v, _build)| v);
+        let (core, pre) = match t.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (t, None),
+        };
+        let mut numbers = core.split('.').map(digits).collect::<Option<Vec<_>>>()?;
+        while numbers.last().is_some_and(|d| d.0 == 0) {
+            numbers.pop();
+        }
+        let part = |p: &str| match digits(p) {
+            Some(d) => Some(PrePart::Number(d)),
+            None if p.is_empty() => None,
+            None => Some(PrePart::Word(p.to_string())),
+        };
+        Some(Self {
+            numbers,
+            release: pre.is_none(),
+            pre: pre.map_or(Some(Vec::new()), |p| p.split('.').map(part).collect())?,
+        })
+    }
+}
+
+/// Orders two versions as SemVer does, with any count of numbers. What is no version comes before every version.
+pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    VersionKey::parse(a).cmp(&VersionKey::parse(b))
 }
 
 fn is_valid_rfc3339_timestamp(raw: &str) -> bool {
@@ -444,34 +592,41 @@ fn blocked(
     if min.trim().is_empty() {
         return None;
     }
-    let why = match compare_semver(cur, min) {
-        Some(Ordering::Less) => format!("requires app version {min} (running {cur})"),
-        None => format!("cannot compare min_app_version {min:?} against running {cur:?}"),
-        Some(_) => return None,
+    let why = match (VersionKey::parse(cur), VersionKey::parse(min)) {
+        (Some(c), Some(m)) if c >= m => return None,
+        (Some(_), Some(_)) => format!("requires app version {min} (running {cur})"),
+        _ => format!("cannot compare min_app_version {min:?} against running {cur:?}"),
     };
     no(FeedActionKind::RequiresNewerApp, Vec::new(), why)
 }
 
-fn check_release(title: &str, version: &str, sha256: &str, url: &str, needs: Option<&[String]>) -> Result<(), String> {
+fn check_release(version: &str, sha256: &str, url: &str, needs: Option<&[String]>) -> Result<(), String> {
     if version.trim().is_empty() {
-        return Err(format!("empty kit_version for feed entry {title}"));
+        return Err("empty kit_version".into());
     }
     if !is_exact_hex(sha256, 64) {
-        return Err(format!(
-            "invalid feed entry sha256 {sha256:?} for {title}: expected 64 hex characters"
-        ));
+        return Err(format!("sha256 {sha256:?} is not 64 hex characters"));
     }
     let rest = url.trim().strip_prefix("https://").unwrap_or("");
     if rest.is_empty() || rest.starts_with('/') || rest.contains(char::is_whitespace) {
-        return Err(format!(
-            "invalid download_url {url:?} for feed entry {title}: expected https:// URL"
-        ));
+        return Err(format!("download_url {url:?} is not an https:// address"));
     }
-    pnk_format::check_needs(needs.unwrap_or_default()).map_err(|e| format!("feed entry {title}: {e}"))
+    pnk_format::check_needs(needs.unwrap_or_default())
 }
 
-/// Validates a parsed feed manifest and says for each kit what this app can do with it: the newest version it can use,
-/// against what is installed, and the newest of all when that is another.
+fn check_entry(kit: &PnkFeedEntry) -> Result<(), String> {
+    if !is_valid_feed_kit_id(&kit.title_id) {
+        return Err(format!("title_id is neither 16 hex characters nor {FIXES_KIT_ID:?}"));
+    }
+    if kit.tier.trim().is_empty() {
+        return Err("empty tier".into());
+    }
+    check_release(&kit.kit_version, &kit.sha256, &kit.download_url, kit.needs.as_deref())
+}
+
+/// Says for each kit of a feed what this app can do with it: the newest version it can use, against what is installed, and the
+/// newest of all when that is another. An entry with a mistake is left out and named in `skipped`; the feed itself is refused only
+/// for a version, channel or date this library cannot read.
 pub fn evaluate_feed(
     manifest: &PnkFeedManifest,
     installed: &[InstalledKitState],
@@ -499,49 +654,37 @@ pub fn evaluate_feed(
 
     let mut installed_by_title: HashMap<String, &InstalledKitState> = HashMap::with_capacity(installed.len());
     for item in installed {
-        if !is_valid_feed_kit_id(&item.title_id) {
-            return Err(format!(
-                "invalid installed title_id {:?}: expected 16 hex characters or {:?}",
-                item.title_id, FIXES_KIT_ID
-            ));
-        }
+        // One this library does not know has no feed entry to compare with.
         installed_by_title.insert(normalize_feed_kit_id(&item.title_id), item);
     }
 
+    let mut skipped = manifest.skipped.clone();
     let mut seen_titles: HashSet<String> = HashSet::with_capacity(manifest.kits.len());
     let mut entries = Vec::with_capacity(manifest.kits.len());
     for kit in &manifest.kits {
-        if !is_valid_feed_kit_id(&kit.title_id) {
-            return Err(format!(
-                "invalid feed entry title_id {:?}: expected 16 hex characters or {:?}",
-                kit.title_id, FIXES_KIT_ID
-            ));
+        let mut skip = |reason: String| {
+            skipped.push(SkippedKit {
+                title_id: kit.title_id.clone(),
+                reason,
+            });
+        };
+        if let Err(why) = check_entry(kit) {
+            skip(why);
+            continue;
         }
         let tid_key = normalize_feed_kit_id(&kit.title_id);
         if !seen_titles.insert(tid_key.clone()) {
-            return Err(format!("duplicate feed entry title_id {}", kit.title_id));
-        }
-        check_release(
-            &kit.title_id,
-            &kit.kit_version,
-            &kit.sha256,
-            &kit.download_url,
-            kit.needs.as_deref(),
-        )?;
-        for o in &kit.older {
-            check_release(
-                &kit.title_id,
-                &o.kit_version,
-                &o.sha256,
-                &o.download_url,
-                o.needs.as_deref(),
-            )?;
+            skip("the feed has this title_id twice, the first one counts".into());
+            continue;
         }
         let tier_trimmed = kit.tier.trim();
-        if tier_trimmed.is_empty() {
-            return Err(format!("empty tier for feed entry {}", kit.title_id));
+        let mut all: Vec<OlderKit> = Vec::with_capacity(kit.older.len() + 1);
+        for o in &kit.older {
+            match check_release(&o.kit_version, &o.sha256, &o.download_url, o.needs.as_deref()) {
+                Ok(()) => all.push(o.clone()),
+                Err(why) => skip(format!("its earlier version {:?}: {why}", o.kit_version)),
+            }
         }
-        let mut all: Vec<OlderKit> = kit.older.clone();
         all.push(OlderKit {
             kit_version: kit.kit_version.clone(),
             engine_baseline: kit.engine_baseline,
@@ -553,7 +696,7 @@ pub fn evaluate_feed(
             needs: kit.needs.clone(),
             builds: kit.builds.clone(),
         });
-        all.sort_by(|a, b| compare_semver(&b.kit_version, &a.kit_version).unwrap_or(Ordering::Equal));
+        all.sort_by_cached_key(|v| std::cmp::Reverse(VersionKey::parse(&v.kit_version)));
         let mut stops: Vec<Option<Blocked>> = all
             .iter()
             .map(|v| blocked(v.engine_baseline, v.needs.as_deref(), v.min_app_version.as_deref(), app))
@@ -592,7 +735,7 @@ pub fn evaluate_feed(
                         pick.engine_baseline, inst.engine_baseline
                     )),
                 )
-            } else if compare_semver(&pick.kit_version, &inst.kit_version) == Some(Ordering::Less) {
+            } else if compare_versions(&pick.kit_version, &inst.kit_version) == Ordering::Less {
                 (
                     FeedActionKind::DowngradeBlocked,
                     Some(format!(
@@ -631,7 +774,9 @@ pub fn evaluate_feed(
     Ok(FeedEvaluationReport {
         channel: manifest.channel.clone(),
         generated_at: manifest.generated_at.clone(),
+        serial: manifest.serial,
         entries,
+        skipped,
     })
 }
 
@@ -683,49 +828,34 @@ pub fn verify_and_evaluate_feed(
     installed_json: &str,
     app: &AppSupport<'_>,
 ) -> FeedVerificationResult {
+    let fail = |error: String| FeedVerificationResult {
+        error: Some(error),
+        ..FeedVerificationResult::default()
+    };
     if let Err(err) = verify_feed_signature(feed_json.as_bytes(), sig_hex, pubkey_hex) {
-        return FeedVerificationResult {
-            ok: false,
-            error: Some(err),
-            signature_verified: false,
-            channel: String::new(),
-            generated_at: String::new(),
-            entries: Vec::new(),
-        };
+        return fail(err);
     }
-
+    let fail = |error: String| FeedVerificationResult {
+        signature_verified: true,
+        ..fail(error)
+    };
     let manifest: PnkFeedManifest = match serde_json::from_str(feed_json) {
         Ok(m) => m,
-        Err(e) => {
-            return FeedVerificationResult {
-                ok: false,
-                error: Some(format!("invalid feed JSON: {e}")),
-                signature_verified: true,
-                channel: String::new(),
-                generated_at: String::new(),
-                entries: Vec::new(),
-            };
-        }
+        Err(e) => return fail(format!("invalid feed JSON: {e}")),
     };
-
-    let installed: Vec<InstalledKitState> = if installed_json.trim().is_empty() {
-        Vec::new()
-    } else {
-        match serde_json::from_str(installed_json) {
+    let fail = |error: String| FeedVerificationResult {
+        channel: manifest.channel.clone(),
+        generated_at: manifest.generated_at.clone(),
+        serial: manifest.serial,
+        ..fail(error)
+    };
+    let installed: Vec<InstalledKitState> = match installed_json.trim() {
+        "" => Vec::new(),
+        text => match serde_json::from_str(text) {
             Ok(v) => v,
-            Err(e) => {
-                return FeedVerificationResult {
-                    ok: false,
-                    error: Some(format!("invalid installed kits JSON: {e}")),
-                    signature_verified: true,
-                    channel: manifest.channel,
-                    generated_at: manifest.generated_at,
-                    entries: Vec::new(),
-                };
-            }
-        }
+            Err(e) => return fail(format!("invalid installed kits JSON: {e}")),
+        },
     };
-
     match evaluate_feed(&manifest, &installed, app) {
         Ok(report) => FeedVerificationResult {
             ok: true,
@@ -733,16 +863,11 @@ pub fn verify_and_evaluate_feed(
             signature_verified: true,
             channel: report.channel,
             generated_at: report.generated_at,
+            serial: report.serial,
             entries: report.entries,
+            skipped: report.skipped,
         },
-        Err(err) => FeedVerificationResult {
-            ok: false,
-            error: Some(err),
-            signature_verified: true,
-            channel: manifest.channel,
-            generated_at: manifest.generated_at,
-            entries: Vec::new(),
-        },
+        Err(err) => fail(err),
     }
 }
 
@@ -836,6 +961,13 @@ mod tests {
             ]
         })
         .to_string()
+    }
+
+    /// The one reason a feed's evaluation leaves something out for.
+    fn only_skip(m: &PnkFeedManifest) -> String {
+        let report = filter_and_diff_feed(m, &[], 0, 4).unwrap();
+        assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+        report.skipped[0].reason.clone()
     }
 
     fn sign_feed(seed: &[u8; 32], payload: &[u8]) -> (String, String) {
@@ -933,19 +1065,11 @@ mod tests {
 
         let mut bad_tid: PnkFeedManifest = serde_json::from_str(&sample_manifest_json(1)).unwrap();
         bad_tid.kits[0].title_id = "not_hex".to_string();
-        assert!(
-            filter_and_diff_feed(&bad_tid, &[], 2, 4)
-                .unwrap_err()
-                .contains("title_id")
-        );
+        assert!(only_skip(&bad_tid).contains("title_id"));
 
         let mut bad_sha: PnkFeedManifest = serde_json::from_str(&sample_manifest_json(1)).unwrap();
         bad_sha.kits[0].sha256 = "abcd".to_string();
-        assert!(
-            filter_and_diff_feed(&bad_sha, &[], 2, 4)
-                .unwrap_err()
-                .contains("sha256")
-        );
+        assert!(only_skip(&bad_sha).contains("sha256"));
     }
 
     #[test]
@@ -1000,15 +1124,11 @@ mod tests {
 
         let mut dup = manifest.clone();
         dup.kits.push(manifest.kits[0].clone());
-        assert!(filter_and_diff_feed(&dup, &[], 2, 4).unwrap_err().contains("duplicate"));
+        assert!(only_skip(&dup).contains("twice"));
 
         let mut bad_url = manifest.clone();
         bad_url.kits[0].download_url = "file:///data/local/tmp/evil.pnk".to_string();
-        assert!(
-            filter_and_diff_feed(&bad_url, &[], 2, 4)
-                .unwrap_err()
-                .contains("https://")
-        );
+        assert!(only_skip(&bad_url).contains("https://"));
 
         manifest.generated_at = "not-a-timestamp".to_string();
         assert!(
@@ -1076,7 +1196,7 @@ mod tests {
 
         let mut dup = manifest.clone();
         dup.kits.push(manifest.kits[0].clone());
-        assert!(filter_and_diff_feed(&dup, &[], 0, 2).unwrap_err().contains("duplicate"));
+        assert!(only_skip(&dup).contains("twice"));
 
         let (sig_hex, pubkey_hex) = sign_feed(&[13u8; 32], feed_json.as_bytes());
         let res = verify_and_filter_feed_for_app(&feed_json, &sig_hex, &pubkey_hex, "[]", 0, 2, Some("0.2.1"));
@@ -1209,17 +1329,111 @@ mod tests {
     }
 
     #[test]
-    fn a_feed_with_bad_needs_or_a_bad_older_kit_is_refused() {
+    fn one_unreadable_entry_does_not_hide_the_other_kits() {
+        let entry = |id: &str| {
+            serde_json::json!({
+                "title_id": id, "name": "N", "kit_version": "1.0.0", "tier": "official", "engine_baseline": 0, "core_api": 2,
+                "sha256": "a".repeat(64), "download_url": "https://kits.example/a.pnk", "later": { "a": 1 }
+            })
+        };
+        let mut no_sha = entry("0100000000020000");
+        no_sha.as_object_mut().unwrap().remove("sha256");
+        let mut ftp = entry("0100000000030000");
+        ftp["download_url"] = "ipfs://x".into();
+        let kits = [
+            entry("0100000000010000"),
+            no_sha,
+            ftp,
+            entry("themes"),
+            serde_json::json!(7),
+        ];
+        let feed = serde_json::json!({
+            "version": 1, "channel": "stable", "generated_at": "2026-12-24T00:00:00Z", "serial": 9, "kits": kits
+        })
+        .to_string();
+        let (sig, key) = sign_feed(&[13u8; 32], feed.as_bytes());
+        let installed = r#"[{"title_id":"odd","kit_version":"1","sha256":"","engine_baseline":0}]"#;
+        let res = verify_and_evaluate_feed(&feed, &sig, &key, installed, &app(&[], "0.2.3"));
+        assert!(res.ok && res.serial == 9, "{:?}", res.error);
+        assert_eq!(res.entries.len(), 1);
+        let mut left_out: Vec<_> = res.skipped.iter().map(|s| s.title_id.as_str()).collect();
+        left_out.sort_unstable();
+        assert_eq!(left_out, ["", "0100000000020000", "0100000000030000", "themes"]);
+        // A feed to write says its serial, and nothing of what was left out.
+        let written =
+            serde_json::to_string(&PnkFeedManifest::new("stable", "2026-12-24T00:00:00Z", 9, vec![])).unwrap();
+        assert!(
+            written.contains("\"serial\":9") && !written.contains("skipped"),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn versions_order_as_semver_does() {
+        let up = [
+            "no version",
+            "0.9.9",
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+            "1.0.0.2",
+            "1.0.10",
+            "2026.12.24",
+            "99999999999999999999999.0.0",
+        ];
+        for w in up.windows(2) {
+            assert_eq!(compare_versions(w[0], w[1]), Ordering::Less, "{w:?}");
+            assert_eq!(compare_versions(w[1], w[0]), Ordering::Greater, "{w:?}");
+        }
+        for (a, b) in [
+            ("1.2.0+fix", "1.2.0"),
+            ("v1.2", "1.2.0.0"),
+            ("1.0.0-01", "1.0.0-1"),
+            ("x", "1..2"),
+        ] {
+            assert_eq!(compare_versions(a, b), Ordering::Equal, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn versions_in_any_order_and_shape_sort_without_a_panic() {
+        let shapes = [
+            "1.0.0+a",
+            "x",
+            "",
+            "3.1.0-rc.2",
+            "3.1.0",
+            "2.0",
+            "1.0.0+b",
+            "10.0.0",
+            "3.1.0-rc.10",
+        ];
+        let list: Vec<_> = (0..200)
+            .map(|i| older(shapes[i * 7 % shapes.len()], &[], 'b'))
+            .collect();
+        let m = kit_with(Some(&[]), list.into());
+        let e = &evaluate_feed(&m, &[], &app(&[], "0.2.3")).unwrap().entries[0];
+        let seen: Vec<_> = e.versions.iter().map(|v| v.kit_version.as_str()).collect();
+        assert!(seen.windows(2).all(|w| compare_versions(w[0], w[1]) != Ordering::Less));
+        assert_eq!((seen[0], *seen.last().unwrap()), ("10.0.0", "x"));
+    }
+
+    #[test]
+    fn an_entry_with_bad_needs_or_a_bad_older_kit_says_so() {
         let app = app(&[], "0.2.3");
         let bad = kit_with(Some(&["Kit Options"]), serde_json::json!([]));
-        assert!(
-            evaluate_feed(&bad, &[], &app)
-                .unwrap_err()
-                .contains("not a feature name")
-        );
+        assert!(only_skip(&bad).contains("not a feature name"));
+        assert!(evaluate_feed(&bad, &[], &app).unwrap().entries.is_empty());
         let mut o = older("1.0.0", &[], 'b');
         o["download_url"] = "http://kits.example/x.pnk".into();
         let bad = kit_with(Some(&[]), serde_json::json!([o]));
-        assert!(evaluate_feed(&bad, &[], &app).unwrap_err().contains("https://"));
+        let report = evaluate_feed(&bad, &[], &app).unwrap();
+        assert!(report.skipped[0].reason.contains("https://") && report.skipped[0].reason.contains("1.0.0"));
+        assert_eq!(report.entries[0].versions.len(), 1, "the kit itself is still there");
     }
 }

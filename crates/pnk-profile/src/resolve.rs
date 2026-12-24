@@ -6,6 +6,7 @@ use pnk_format::{BuildEntry, BuildStatus, KitManifest, ShaderResolutionMode};
 
 /// How a runtime `build_id` matched `[builds."<ver>"]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BuildMatchKind {
     Exact,
     Prefix,
@@ -14,6 +15,7 @@ pub enum BuildMatchKind {
 
 /// Resolved shader table paths for a game build.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ShaderPlan {
     BaseOnly {
         base_dir: String,
@@ -52,6 +54,7 @@ impl ShaderPlan {
 
 /// Resolved build metadata, shader layers, and prewarm seed index.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ResolvedBuild {
     pub version: Option<String>,
     pub build_id: String,
@@ -67,6 +70,7 @@ pub type BuildResolution = ResolvedBuild;
 
 /// Resolves a player's dumped `build_id` against [`KitManifest`] builds and archive shader files.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct BuildResolver;
 
 impl BuildResolver {
@@ -100,12 +104,12 @@ fn collect_dir_files(entries: &BTreeMap<String, Vec<u8>>, prefix: &str) -> Vec<S
 
 fn build_shader_plan(entries: &BTreeMap<String, Vec<u8>>, mode: &ShaderResolutionMode) -> ShaderPlan {
     let base_dir = "shaders/base".to_string();
-    match mode {
-        ShaderResolutionMode::Base => ShaderPlan::BaseOnly {
+    match (mode.uses_base(), mode.own_dir()) {
+        (_, None) => ShaderPlan::BaseOnly {
             files: collect_dir_files(entries, &base_dir),
             base_dir,
         },
-        ShaderResolutionMode::BasePlus(rel) => {
+        (true, Some(rel)) => {
             let delta_dir = format!("shaders/{}", rel);
             ShaderPlan::Layered {
                 base_files: collect_dir_files(entries, &base_dir),
@@ -114,7 +118,7 @@ fn build_shader_plan(entries: &BTreeMap<String, Vec<u8>>, mode: &ShaderResolutio
                 delta_dir,
             }
         }
-        ShaderResolutionMode::Standalone(rel) => {
+        (false, Some(rel)) => {
             let dir = format!("shaders/{}", rel);
             ShaderPlan::Standalone {
                 files: collect_dir_files(entries, &dir),

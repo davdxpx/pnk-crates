@@ -141,24 +141,18 @@ fn parses_offset0_kit_with_abi_baseline_holds_and_verifies_modules() {
     assert_eq!(kit.manifest.modules["compat"].impact, UpdateImpact::Meta);
 
     assert_eq!(
-        kit.manifest
-            .abi
-            .check_baseline(BaselineWindow { floor: 12, current: 16 }),
+        kit.manifest.abi.check_baseline(BaselineWindow::new(12, 16)),
         BaselineCompatibility::InWindowWithHolds(1)
     );
     assert_eq!(
-        kit.manifest
-            .abi
-            .check_baseline(BaselineWindow { floor: 15, current: 16 }),
+        kit.manifest.abi.check_baseline(BaselineWindow::new(15, 16)),
         BaselineCompatibility::BelowFloor {
             baseline: 14,
             floor: 15
         }
     );
     assert_eq!(
-        kit.manifest
-            .abi
-            .check_baseline(BaselineWindow { floor: 10, current: 13 }),
+        kit.manifest.abi.check_baseline(BaselineWindow::new(10, 13)),
         BaselineCompatibility::AboveCurrent {
             baseline: 14,
             current: 13
@@ -183,10 +177,11 @@ fn rejects_tampered_module_and_capability_violations_and_crlf() {
     let err = load(&zip_bytes, &TrustPolicy::default()).expect_err("typed_patches=false must reject [[op]]");
     assert_eq!(err.code, "capability");
 
-    let caps_struct = Capabilities {
-        typed_patches: true,
-        raw_code_cuts: false,
-        ..Default::default()
+    let caps_struct = {
+        let mut v = Capabilities::default();
+        v.typed_patches = true;
+        v.raw_code_cuts = false;
+        v
     };
     let raw_cut_toml =
         b"format = \"patch-ops/1\"\n[[raw_cut]]\nsite = \"0x100\"\nexpect = \"1F2003D5\"\nbytes = \"1F2003D5\"\nreason = \"test\"\n";
@@ -209,10 +204,11 @@ fn rejects_revoked_signer_and_unlisted_archive_payload() {
     let caps = "runtime_tuning = true\ntyped_patches = true\n";
     let zip_bytes = build_sample_kit(10, "", caps, &[], Some(&seed));
 
-    let policy = TrustPolicy {
-        official_keys: HashMap::from([(kid.clone(), vk_bytes)]),
-        revoked_key_ids: HashSet::from([kid]),
-        ..TrustPolicy::default()
+    let policy = {
+        let mut v = TrustPolicy::default();
+        v.official_keys = HashMap::from([(kid.clone(), vk_bytes)]);
+        v.revoked_key_ids = HashSet::from([kid]);
+        v
     };
     let err = load(&zip_bytes, &policy).expect_err("revoked key must fail");
     assert_eq!(err.code, "revoked");
@@ -245,9 +241,10 @@ fn p0_6_security_and_trust_matrix_checks() {
     let sk_creator = SigningKey::from_bytes(&seed_creator);
     let vk_creator = sk_creator.verifying_key().to_bytes();
     let kid_creator = key_id_hex(&vk_creator);
-    let creator_policy = TrustPolicy {
-        trusted_creator_keys: HashMap::from([(kid_creator, vk_creator)]),
-        ..TrustPolicy::default()
+    let creator_policy = {
+        let mut v = TrustPolicy::default();
+        v.trusted_creator_keys = HashMap::from([(kid_creator, vk_creator)]);
+        v
     };
     let caps_readers = "runtime_tuning = true\ntyped_patches = true\ncustom_readers = true\n";
     let zip_wasm = build_sample_kit(
@@ -281,14 +278,16 @@ fn p0_6_security_and_trust_matrix_checks() {
     assert_eq!(ver.state, SignatureState::UnknownKey);
     assert_eq!(ver.tier, TrustTier::LocalUnsigned);
 
-    let all_caps = Capabilities {
-        runtime_tuning: true,
-        typed_patches: true,
-        raw_code_cuts: true,
-        content_recipes: true,
-        native_screen_fill: true,
-        custom_readers: true,
-        anchors: true,
+    let all_caps = {
+        let mut v = Capabilities::default();
+        v.runtime_tuning = true;
+        v.typed_patches = true;
+        v.raw_code_cuts = true;
+        v.content_recipes = true;
+        v.native_screen_fill = true;
+        v.custom_readers = true;
+        v.anchors = true;
+        v
     };
     let d1 = evaluate_capabilities(TrustTier::Official, &all_caps);
     assert_eq!(d1.raw_code_cuts, CapabilityGateState::AutoAllowed);
@@ -353,9 +352,10 @@ fn zero_game_data_rejects_write_and_full_kit_loads_runtime_patches_anchors_and_d
 
     let seed = [21u8; 32];
     let vk = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
-    let policy = TrustPolicy {
-        trusted_creator_keys: HashMap::from([(key_id_hex(&vk), vk)]),
-        ..TrustPolicy::default()
+    let policy = {
+        let mut v = TrustPolicy::default();
+        v.trusted_creator_keys = HashMap::from([(key_id_hex(&vk), vk)]);
+        v
     };
 
     let anchors = b"format = \"pnk-anchors/1\"\n[[anchor]]\nname = \"hud.draw\"\nkind = \"code_hook\"\nsite = \"0x1200\"\nexpect = \"E0 03 1F AA\"\npattern = \"E0 03 1F AA ?? ?? ?? 94\"\n";
@@ -388,7 +388,9 @@ fn zero_game_data_rejects_write_and_full_kit_loads_runtime_patches_anchors_and_d
         "format = \"pnk/1\"\nid = \"peanuts/0100000000010000\"\ntitle_id = \"0100000000010000\"\n\
          name = \"Sample Odyssey\"\nversion = \"1.1.0\"\n[abi]\ncore_api = 2\nmin_app = \"0.3.0\"\n\
          profile_schema = 8\nshader_chain = 2\nengine_baseline = 15\n[game]\nprogram_id = \"0100000000010000\"\nengine = \"nintendo\"\n\
-         [capabilities]\nruntime_tuning = true\n[modules]\n\
+         [builds.\"1.3.0\"]\nmain = \"b424be150a8e7d78701cbe7a439d9ebf\"\nstatus = \"verified\"\n\
+         shaders = \"base+builds/b424be150a8e7d78701cbe7a439d9ebf\"\n\
+         [capabilities]\nruntime_tuning = true\ntyped_patches = true\nanchors = true\n[modules]\n\
          profile = {{ sha256 = \"{}\", impact = \"play\" }}\n\
          shaders = {{ sha256 = \"{}\", impact = \"shaders\" }}\n",
         tree_next["profile"], tree_next["shaders"]
@@ -448,10 +450,11 @@ fn two_level_pki_root_to_delegated_key_kit_cert_verification() {
     let caps = "runtime_tuning = true\ntyped_patches = true\nraw_code_cuts = true\n";
     let zip_bytes = build_sample_kit_with_cert(14, "", caps, &[], Some(&del_seed), Some(&cert_bytes));
 
-    let valid_policy = TrustPolicy {
-        root_keys: HashMap::from([(root_kid.clone(), root_vk)]),
-        now_utc_date: Some("2026-12-13".to_string()),
-        ..TrustPolicy::default()
+    let valid_policy = {
+        let mut v = TrustPolicy::default();
+        v.root_keys = HashMap::from([(root_kid.clone(), root_vk)]);
+        v.now_utc_date = Some("2026-12-13".to_string());
+        v
     };
 
     // 1. Offline Root -> kit.cert -> Delegated key kit.sig -> TrustTier::Official
@@ -464,9 +467,10 @@ fn two_level_pki_root_to_delegated_key_kit_cert_verification() {
     assert!(kit.capability_policy.allow_raw_code_cuts);
 
     // 1b. Omitting now_utc_date on a dated kit.cert must fail with "expired" (no silent bypass)
-    let missing_date_policy = TrustPolicy {
-        now_utc_date: None,
-        ..valid_policy.clone()
+    let missing_date_policy = {
+        let mut v = valid_policy.clone();
+        v.now_utc_date = None;
+        v
     };
     assert_eq!(load(&zip_bytes, &missing_date_policy).unwrap_err().code, "expired");
 
@@ -485,15 +489,17 @@ fn two_level_pki_root_to_delegated_key_kit_cert_verification() {
     assert!(err_tampered.code == "signature" || err_tampered.code == "format");
 
     // 4. Not-yet-valid and expired kit.cert are rejected
-    let early_policy = TrustPolicy {
-        now_utc_date: Some("2025-12-31".to_string()),
-        ..valid_policy.clone()
+    let early_policy = {
+        let mut v = valid_policy.clone();
+        v.now_utc_date = Some("2025-12-31".to_string());
+        v
     };
     assert_eq!(load(&zip_bytes, &early_policy).unwrap_err().code, "expired");
 
-    let expired_policy = TrustPolicy {
-        now_utc_date: Some("2027-01-01".to_string()),
-        ..valid_policy.clone()
+    let expired_policy = {
+        let mut v = valid_policy.clone();
+        v.now_utc_date = Some("2027-01-01".to_string());
+        v
     };
     assert_eq!(load(&zip_bytes, &expired_policy).unwrap_err().code, "expired");
 
@@ -511,16 +517,18 @@ fn two_level_pki_root_to_delegated_key_kit_cert_verification() {
     assert_eq!(load(&wrong_scope_zip, &valid_policy).unwrap_err().code, "scope");
 
     // 6. Revoked delegated key is rejected
-    let rev_del_policy = TrustPolicy {
-        revoked_key_ids: HashSet::from([del_kid]),
-        ..valid_policy.clone()
+    let rev_del_policy = {
+        let mut v = valid_policy.clone();
+        v.revoked_key_ids = HashSet::from([del_kid]);
+        v
     };
     assert_eq!(load(&zip_bytes, &rev_del_policy).unwrap_err().code, "revoked");
 
     // 7. Revoked root key is rejected
-    let rev_root_policy = TrustPolicy {
-        revoked_key_ids: HashSet::from([root_kid]),
-        ..valid_policy
+    let rev_root_policy = {
+        let mut v = valid_policy;
+        v.revoked_key_ids = HashSet::from([root_kid]);
+        v
     };
     assert_eq!(load(&zip_bytes, &rev_root_policy).unwrap_err().code, "revoked");
 
@@ -542,10 +550,11 @@ fn two_level_pki_root_to_delegated_key_kit_cert_verification() {
         &[("profile/runtime.toml", b"format = \"pnk-runtime/1\"\n")],
     )
     .unwrap();
-    let min_policy = TrustPolicy {
-        root_keys: HashMap::from([(key_id_hex(&root_vk), root_vk)]),
-        now_utc_date: Some("2026-12-13".to_string()),
-        ..TrustPolicy::default()
+    let min_policy = {
+        let mut v = TrustPolicy::default();
+        v.root_keys = HashMap::from([(key_id_hex(&root_vk), root_vk)]);
+        v.now_utc_date = Some("2026-12-13".to_string());
+        v
     };
     let min_kit = load(&min_zip, &min_policy).unwrap();
     assert_eq!(min_kit.verification.tier, TrustTier::Official);

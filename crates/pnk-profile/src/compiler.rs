@@ -12,6 +12,7 @@ pub const PROFILE_BIN_MAGIC: [u8; 8] = *b"PNKPROF\x01";
 pub const PROFILE_BIN_VERSION: u32 = 1;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ProfileBinError {
     #[error("profile.bin truncated or bad magic")]
     BadHeader,
@@ -21,6 +22,7 @@ pub enum ProfileBinError {
 
 /// Decoded header summary from `profile.bin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CompiledProfileHeader {
     pub version: u32,
     pub engine_baseline: u32,

@@ -10,7 +10,7 @@ use std::fs;
 use pnk_format::{
     DelegationRole, SignatureState, TrustPolicy, TrustTier, check_serial_not_rolled_back, parse_and_verify_delegations,
     parse_and_verify_delegations_at, parse_and_verify_revocations, parse_root_keys_bytes, sign_kit_toml,
-    verify_kit_signature_with_cert, verify_signed_toml,
+    sign_signed_toml, verify_kit_signature_with_cert, verify_signed_toml,
 };
 use pnk_keys::{DELEGATIONS, Grant, KdfParams, KeyKind, REVOCATIONS, ROOT_KEYS, TrustDir};
 
@@ -21,13 +21,16 @@ const TITLE: &str = "0100000000010000";
 const KIT_TOML: &[u8] = b"format = \"pnk/1\"\ntitle_id = \"0100000000010000\"\n";
 
 fn grant(td: &TrustDir, key: &str, role: DelegationRole, from: &str, until: &str) -> Grant {
-    Grant {
-        pubkey: td.resolve_pubkey(key).unwrap(),
-        role,
-        title_ids: vec![TITLE.to_string()],
-        valid_from: from.to_string(),
-        expires_at: until.to_string(),
-        note: Some("test \"key\"".to_string()),
+    {
+        let mut v = Grant::new(
+            td.resolve_pubkey(key).unwrap(),
+            role,
+            from.to_string(),
+            until.to_string(),
+        );
+        v.title_ids = vec![TITLE.to_string()];
+        v.note = Some("test \"key\"".to_string());
+        v
     }
 }
 
@@ -42,11 +45,12 @@ fn policy(td: &TrustDir, now: &str) -> TrustPolicy {
     };
     let dels = parse_and_verify_delegations_at(&fs::read(td.public(DELEGATIONS)).unwrap(), &roots, &revoked, Some(now))
         .unwrap();
-    let mut p = TrustPolicy {
-        root_keys: roots,
-        revoked_key_ids: revoked,
-        now_utc_date: Some(now.to_string()),
-        ..TrustPolicy::default()
+    let mut p = {
+        let mut v = TrustPolicy::default();
+        v.root_keys = roots;
+        v.revoked_key_ids = revoked;
+        v.now_utc_date = Some(now.to_string());
+        v
     };
     for d in dels.entries {
         match d.role {
@@ -122,14 +126,15 @@ fn delegate_cert_revoke_verify_with_pnk_format() {
             TODAY,
         )
         .unwrap();
-    let root_only = TrustPolicy {
-        root_keys: p.root_keys.clone(),
-        now_utc_date: Some(TODAY.to_string()),
-        ..TrustPolicy::default()
+    let root_only = {
+        let mut v = TrustPolicy::default();
+        v.root_keys = p.root_keys.clone();
+        v.now_utc_date = Some(TODAY.to_string());
+        v
     };
     let maint_sig = sign_kit(&td, "maint");
     let v = verify_kit_signature_with_cert(KIT_TOML, Some(&maint_sig), Some(&cert), TITLE, &[], &root_only).unwrap();
-    assert_eq!(v.tier, TrustTier::Official);
+    assert_eq!(v.tier, TrustTier::TrustedCreator);
     assert_eq!(v.delegation_role.as_deref(), Some("maintainer"));
     assert_eq!(
         v.delegated_by_root.as_deref(),
@@ -175,6 +180,29 @@ fn delegate_cert_revoke_verify_with_pnk_format() {
         fs::read(out.join(DELEGATIONS)).unwrap(),
         fs::read(td.public(DELEGATIONS)).unwrap()
     );
+}
+
+#[test]
+fn a_role_this_version_does_not_know_is_never_written_away() {
+    let (_tmp, td) = setup();
+    let g = grant(&td, "ci", DelegationRole::TrustedCi, "2026-12-01", "2027-12-01");
+    td.delegate("root", PASS, &g, false, TODAY).unwrap();
+    // A newer tool added an entry of a role from later.
+    let file = td.public(DELEGATIONS);
+    let text = fs::read_to_string(&file).unwrap();
+    let body = text.split("# mncf-signature").next().unwrap().to_string() + "\n[[delegations]]\nrole = \"tester\"\n";
+    let seed = td.load_key("root").unwrap().unseal(PASS).unwrap();
+    let newer = sign_signed_toml(&seed, body.as_bytes()).unwrap();
+    fs::write(&file, &newer).unwrap();
+
+    let g = grant(&td, "maint", DelegationRole::Maintainer, "2026-12-01", "2027-12-01");
+    let err = td.delegate("root", PASS, &g, false, TODAY).unwrap_err();
+    assert!(err.contains("tester") && err.contains("newer pnk-keys"), "{err}");
+    // A key can still be revoked: the revocation counts, the list stays as it is.
+    let ci = td.load_key("ci").unwrap().key_id;
+    assert!(!td.revoke("root", PASS, &ci, None, TODAY).unwrap());
+    assert_eq!(fs::read(&file).unwrap(), newer);
+    assert!(policy(&td, TODAY).revoked_key_ids.contains(&ci));
 }
 
 #[test]
@@ -224,10 +252,11 @@ fn expired_delegations_and_certs_are_refused() {
             "2026-01-15",
         )
         .unwrap();
-    let p = TrustPolicy {
-        root_keys: roots,
-        now_utc_date: Some(TODAY.to_string()),
-        ..TrustPolicy::default()
+    let p = {
+        let mut v = TrustPolicy::default();
+        v.root_keys = roots;
+        v.now_utc_date = Some(TODAY.to_string());
+        v
     };
     let err = verify_kit_signature_with_cert(KIT_TOML, Some(&sign_kit(&td, "maint")), Some(&cert), TITLE, &[], &p)
         .unwrap_err();

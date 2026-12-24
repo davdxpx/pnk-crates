@@ -8,6 +8,7 @@ use crate::runtime::{DriverPredicate, DriverRule, GameOption, RuntimeProfile};
 
 /// Error during `game.tsv` parsing or conversion.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ConvertError {
     #[error("{game_id}:{line}: {message}")]
     Parse {
@@ -23,6 +24,7 @@ pub enum ConvertError {
 
 /// Migration destination bucket for each `game.tsv` key (`02-CORE-KIT-CONTRACT-AND-BASELINES.md` §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum KeyBucket {
     Meta,
     RuntimePlay,
@@ -34,6 +36,7 @@ pub enum KeyBucket {
 
 /// Kit/launcher metadata separated out of `game.tsv` (`meta` impact).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MetaMigrationData {
     pub modules: Vec<String>,
     pub romfs_check: Vec<String>,
@@ -44,12 +47,14 @@ pub struct MetaMigrationData {
 
 /// Content overlay rows separated out of `game.tsv` into `content/` (`content` impact).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ContentMigrationData {
     pub romfs_substitute: Vec<String>,
 }
 
 /// Shader-impact rows separated out of `game.tsv` into `shaders/` & `kit.toml` (`shaders` impact).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ShaderMigrationData {
     pub shader_versions: Vec<String>,
     pub shader_groups: Vec<String>,
@@ -70,6 +75,7 @@ pub struct ShaderMigrationData {
 
 /// Code/display-impact rows separated out of `game.tsv` into `patches.toml` / `display/screen.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CodeDisplayMigrationData {
     pub fpslocker_plan: Vec<String>,
     pub fpslocker: Vec<String>,
@@ -94,6 +100,7 @@ pub struct CodeDisplayMigrationData {
 
 /// Output of converting one legacy `games/<id>/game.tsv`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ConvertedProfile {
     pub game_id: String,
     pub runtime: RuntimeProfile,

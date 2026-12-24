@@ -5,10 +5,10 @@
 
 #![deny(unsafe_code)]
 
-pub mod compiler;
-pub mod convert;
-pub mod resolve;
-pub mod runtime;
+mod compiler;
+mod convert;
+mod resolve;
+mod runtime;
 
 pub use compiler::{CompiledProfileHeader, ProfileBinError, compile_profile_bin, verify_profile_bin};
 pub use convert::{
@@ -46,7 +46,7 @@ mod tests {
         );
         let manifest = parse_kit_manifest(kit.as_bytes()).unwrap();
         assert_eq!(
-            manifest.abi.check_baseline(BaselineWindow { floor: 12, current: 16 }),
+            manifest.abi.check_baseline(BaselineWindow::new(12, 16)),
             BaselineCompatibility::InWindowWithHolds(1)
         );
         assert_eq!(manifest.abi.engine_holds.len(), 1);

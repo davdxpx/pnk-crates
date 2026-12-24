@@ -159,6 +159,7 @@ pub fn fingerprint(pubkey: &[u8; 32]) -> String {
 
 /// Argon2id parameters for deriving the key-file encryption key from a passphrase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KdfParams {
     pub m_kib: u32,
     pub t: u32,
@@ -204,6 +205,7 @@ impl KdfParams {
 
 /// Whether a key may sign trust documents (`root`) or only kits and feeds (`signing`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyKind {
     Root,
     Signing,
@@ -228,6 +230,7 @@ impl KeyKind {
 
 /// A parsed `pnk-key/1` file. The seed stays encrypted until [`KeyFile::unseal`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KeyFile {
     pub name: String,
     pub kind: KeyKind,
@@ -425,6 +428,7 @@ impl KeyFile {
 
 /// What a delegation or certificate authorizes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Grant {
     pub pubkey: [u8; 32],
     pub role: DelegationRole,
@@ -434,14 +438,35 @@ pub struct Grant {
     pub note: Option<String>,
 }
 
+impl Grant {
+    /// A grant for every title, without a note.
+    pub fn new(
+        pubkey: [u8; 32],
+        role: DelegationRole,
+        valid_from: impl Into<String>,
+        expires_at: impl Into<String>,
+    ) -> Self {
+        Self {
+            pubkey,
+            role,
+            title_ids: Vec::new(),
+            valid_from: valid_from.into(),
+            expires_at: expires_at.into(),
+            note: None,
+        }
+    }
+}
+
 /// Result of [`TrustDir::verify`]. Any problem means the folder must not be exported.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct VerifyReport {
     pub problems: Vec<String>,
     pub warnings: Vec<String>,
     pub notes: Vec<String>,
 }
 
+#[non_exhaustive]
 pub struct TrustDir {
     root: PathBuf,
 }
@@ -622,11 +647,7 @@ impl TrustDir {
     /// Verified `revocations.toml`, or an empty document with serial 0 when the file does not exist yet.
     pub fn revocations(&self, roots: &HashMap<String, [u8; 32]>) -> Result<RevocationsDoc> {
         match self.read_optional(REVOCATIONS)? {
-            None => Ok(RevocationsDoc {
-                entries: Vec::new(),
-                signed_by_root_key_ids: Vec::new(),
-                serial: 0,
-            }),
+            None => Ok(RevocationsDoc::default()),
             Some(b) => {
                 parse_and_verify_revocations(&b, roots, &HashSet::new()).map_err(|e| format!("{REVOCATIONS}: {e}"))
             }
@@ -636,13 +657,25 @@ impl TrustDir {
     /// Verified `delegations.toml`, or an empty document with serial 0 when the file does not exist yet.
     pub fn delegations(&self, roots: &HashMap<String, [u8; 32]>, revoked: &HashSet<String>) -> Result<DelegationsDoc> {
         match self.read_optional(DELEGATIONS)? {
-            None => Ok(DelegationsDoc {
-                entries: Vec::new(),
-                signed_by_root_key_ids: Vec::new(),
-                serial: 0,
-            }),
+            None => Ok(DelegationsDoc::default()),
             Some(b) => parse_and_verify_delegations(&b, roots, revoked).map_err(|e| format!("{DELEGATIONS}: {e}")),
         }
+    }
+
+    /// [`TrustDir::delegations`] to write it again: refused when it has entries this version would drop.
+    fn delegations_to_rewrite(
+        &self,
+        roots: &HashMap<String, [u8; 32]>,
+        revoked: &HashSet<String>,
+    ) -> Result<DelegationsDoc> {
+        let doc = self.delegations(roots, revoked)?;
+        if doc.skipped_roles.is_empty() {
+            return Ok(doc);
+        }
+        Err(format!(
+            "{DELEGATIONS} has roles this version does not know ({}): use a newer pnk-keys, this one would drop them",
+            doc.skipped_roles.join(", ")
+        ))
     }
 
     fn revoked_set(&self, roots: &HashMap<String, [u8; 32]>) -> Result<HashSet<String>> {
@@ -725,18 +758,17 @@ impl TrustDir {
         let roots = self.root_keys()?;
         let revoked = self.revoked_set(&roots)?;
         let kid = self.check_grant(grant, &roots, &revoked, today)?;
-        let doc = self.delegations(&roots, &revoked)?;
+        let doc = self.delegations_to_rewrite(&roots, &revoked)?;
         delegation_changes(doc.entries.iter().find(|e| e.key_id == kid), grant, all_titles)?;
         let mut entries = doc.entries;
         let (root_kf, seed) = self.unseal_root(root, passphrase, &roots)?;
-        let entry = DelegationEntry {
-            key_id: kid.clone(),
-            pubkey: grant.pubkey,
-            role: grant.role,
-            scope_title_ids: grant.title_ids.clone(),
-            valid_from: Some(grant.valid_from.clone()),
-            expires_at: Some(grant.expires_at.clone()),
-            note: grant.note.clone(),
+        let entry = {
+            let mut v = DelegationEntry::new(grant.pubkey, grant.role);
+            v.scope_title_ids = grant.title_ids.clone();
+            v.valid_from = Some(grant.valid_from.clone());
+            v.expires_at = Some(grant.expires_at.clone());
+            v.note = grant.note.clone();
+            v
         };
         entries.retain(|e| e.key_id != kid);
         entries.push(entry.clone());
@@ -795,13 +827,16 @@ impl TrustDir {
             return Err(format!("{key_id} is already revoked"));
         }
         let del_doc = self.delegations(&roots, &old_revoked)?;
+        // The revocation counts by itself. An entry of a role this version does not know would be lost with the rewrite.
+        let can_rewrite = del_doc.skipped_roles.is_empty();
         let (mut revs, mut dels) = (rev_doc.entries, del_doc.entries);
         let (root_kf, seed) = self.unseal_root(root, passphrase, &roots)?;
 
-        revs.push(RevocationEntry {
-            key_id: key_id.to_string(),
-            revoked_on: Some(today.to_string()),
-            reason: reason.map(str::to_string),
+        revs.push({
+            let mut v = RevocationEntry::new(key_id.to_string());
+            v.revoked_on = Some(today.to_string());
+            v.reason = reason.map(str::to_string);
+            v
         });
         self.write_signed(
             REVOCATIONS,
@@ -811,7 +846,7 @@ impl TrustDir {
         )?;
         let before = dels.len();
         dels.retain(|e| e.key_id != key_id);
-        let removed = dels.len() != before;
+        let removed = can_rewrite && dels.len() != before;
         if removed {
             let revoked: HashSet<String> = revs.iter().map(|e| e.key_id.clone()).collect();
             self.write_signed(

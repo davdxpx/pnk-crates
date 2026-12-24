@@ -173,17 +173,6 @@ pub fn req_pos_u32(t: &Table, key: &str, scope: &str) -> Result<u32, PnkError> {
     })
 }
 
-pub fn opt_u32(t: &Table, key: &str, default: u32, scope: &str) -> Result<u32, PnkError> {
-    match t.get(key) {
-        None => Ok(default),
-        Some(Value::Integer(v)) if (0..=u32::MAX as i64).contains(v) => Ok(*v as u32),
-        Some(_) => Err(PnkError::new(
-            format!("schema:{scope}.{key}"),
-            format!("{scope}.{key} must be a non-negative 32-bit integer"),
-        )),
-    }
-}
-
 pub fn opt_str_list(t: &Table, key: &str, scope: &str) -> Result<Vec<String>, PnkError> {
     match t.get(key) {
         None => Ok(Vec::new()),
@@ -229,6 +218,7 @@ pub fn opt_nonneg_f64(t: &Table, key: &str, scope: &str) -> Result<Option<f64>, 
 
 /// Explicit hold on a specific epoch gate in `[abi].engine_holds`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EngineHold {
     pub gate: String,
     pub reason: String,
@@ -236,6 +226,7 @@ pub struct EngineHold {
 
 /// Loader, shader chain, and epoch baseline constraints from `[abi]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AbiSpec {
     pub core_api: u32,
     pub min_app: String,
@@ -276,6 +267,7 @@ pub fn check_needs(needs: &[String]) -> Result<(), String> {
 
 /// Core release epoch window `[floor .. current]` supported by an app build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BaselineWindow {
     pub floor: u32,
     pub current: u32,
@@ -283,6 +275,7 @@ pub struct BaselineWindow {
 
 /// Result of checking a kit's `engine_baseline` against the app's `[floor .. current]` window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BaselineCompatibility {
     /// `floor <= engine_baseline <= current` and no holds.
     InWindow,
@@ -292,6 +285,24 @@ pub enum BaselineCompatibility {
     BelowFloor { baseline: u32, floor: u32 },
     /// `engine_baseline > current`: kit targets a newer app version.
     AboveCurrent { baseline: u32, current: u32 },
+}
+
+impl BaselineWindow {
+    pub fn new(floor: u32, current: u32) -> Self {
+        Self { floor, current }
+    }
+}
+
+impl BaselineCompatibility {
+    /// `in_window`, `in_window_with_holds:<count>`, `below_floor` or `above_current`.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::InWindow => "in_window".into(),
+            Self::InWindowWithHolds(n) => format!("in_window_with_holds:{n}"),
+            Self::BelowFloor { .. } => "below_floor".into(),
+            Self::AboveCurrent { .. } => "above_current".into(),
+        }
+    }
 }
 
 impl AbiSpec {
@@ -316,6 +327,7 @@ impl AbiSpec {
 
 /// Game engine classification in `[game]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GameEngine {
     Nintendo,
     Ue4,
@@ -341,6 +353,7 @@ impl GameEngine {
 
 /// Target game identity from `[game]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GameSpec {
     pub program_id: String,
     pub engine: GameEngine,
@@ -351,6 +364,7 @@ pub struct GameSpec {
 /// How far a specific game build was played with this kit, in `[builds."<ver>"]`:
 /// built from this `.pnk` and played for a while, played, started, not run on Android as far as anyone knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BuildStatus {
     Verified,
     Supported,
@@ -381,6 +395,7 @@ impl BuildStatus {
 
 /// How shader tables are resolved for a specific game build.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ShaderResolutionMode {
     Base,
     BasePlus(String),
@@ -388,6 +403,19 @@ pub enum ShaderResolutionMode {
 }
 
 impl ShaderResolutionMode {
+    /// Whether the build takes the tables of `shaders/base/`.
+    pub fn uses_base(&self) -> bool {
+        !matches!(self, Self::Standalone(_))
+    }
+
+    /// The build's own folder below `shaders/`, over the base or instead of it.
+    pub fn own_dir(&self) -> Option<&str> {
+        match self {
+            Self::Base => None,
+            Self::BasePlus(dir) | Self::Standalone(dir) => Some(dir),
+        }
+    }
+
     pub fn parse(s: &str) -> Result<Self, PnkError> {
         if s == "base" {
             return Ok(Self::Base);
@@ -410,7 +438,7 @@ impl ShaderResolutionMode {
             }
             return Ok(Self::Standalone(dir.to_string()));
         }
-        Err(PnkError::new(
+        Err(PnkError::unknown_word(
             "schema:builds.shaders",
             format!("shaders must be \"base\", \"base+<dir>\", or \"standalone:<dir>\", got {s:?}"),
         ))
@@ -419,6 +447,7 @@ impl ShaderResolutionMode {
 
 /// Per-version build entry under `[builds."<ver>"]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BuildEntry {
     pub version: String,
     pub main: String,
@@ -430,6 +459,7 @@ pub struct BuildEntry {
 
 /// Upfront capability declarations in `[capabilities]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Capabilities {
     pub runtime_tuning: bool,
     pub typed_patches: bool,
@@ -442,6 +472,7 @@ pub struct Capabilities {
 
 /// Granular update impact class, ordered from lowest to highest rebuild cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum UpdateImpact {
     None,
     Meta,
@@ -463,6 +494,18 @@ impl UpdateImpact {
         })
     }
 
+    /// What the update asks of an installed kit: `none`, `meta_only`, `play_only`, or what to build again.
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Meta => "meta_only",
+            Self::Play => "play_only",
+            Self::Content => "rebuild_content",
+            Self::Shaders => "rebuild_shaders",
+            Self::Code => "rebuild_code",
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -477,6 +520,7 @@ impl UpdateImpact {
 
 /// Declared SHA-256 digest and update impact for one module in `[modules]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ModuleDigest {
     pub sha256: String,
     pub code_sha256: Option<String>,
@@ -485,6 +529,7 @@ pub struct ModuleDigest {
 
 /// Parsed `kit.toml` manifest (`pnk/1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KitManifest {
     pub id: String,
     pub title_id: String,
@@ -575,12 +620,8 @@ fn parse_builds(doc: &Table) -> Result<BTreeMap<String, BuildEntry>, PnkError> {
             None => None,
         };
         let status_str = req_str(b, "status", &scope)?;
-        let status = BuildStatus::parse(status_str).ok_or_else(|| {
-            PnkError::new(
-                "schema:builds.status",
-                format!("{ver}: unknown build status {status_str:?}"),
-            )
-        })?;
+        // A word from a later version says nothing this app understands about how far it was played.
+        let status = BuildStatus::parse(status_str).unwrap_or(BuildStatus::Untested);
         let shaders = match opt_str(b, "shaders", &scope)? {
             Some(s) => ShaderResolutionMode::parse(s)?,
             None => ShaderResolutionMode::Base,
@@ -649,7 +690,7 @@ fn parse_modules(doc: &Table) -> Result<BTreeMap<String, ModuleDigest>, PnkError
     let mut modules = BTreeMap::new();
     for (name, val) in tbl.iter() {
         if !KNOWN_MODULES.contains(&name.as_str()) {
-            return Err(PnkError::new(
+            return Err(PnkError::unknown_word(
                 "schema:modules",
                 format!("unknown module {name:?} in [modules]"),
             ));
@@ -678,12 +719,8 @@ fn parse_modules(doc: &Table) -> Result<BTreeMap<String, ModuleDigest>, PnkError
             None => None,
         };
         let impact_str = req_str(m, "impact", &scope)?;
-        let impact = UpdateImpact::parse(impact_str).ok_or_else(|| {
-            PnkError::new(
-                "schema:modules.impact",
-                format!("{name}: unknown impact {impact_str:?}"),
-            )
-        })?;
+        // An unknown impact asks for the most: the game is built again.
+        let impact = UpdateImpact::parse(impact_str).unwrap_or(UpdateImpact::Code);
         modules.insert(
             name.to_string(),
             ModuleDigest {
@@ -740,8 +777,7 @@ pub fn parse_kit_manifest(bytes: &[u8]) -> Result<KitManifest, PnkError> {
         ));
     }
     let engine_str = req_str(game_tbl, "engine", "game")?;
-    let engine = GameEngine::parse(engine_str)
-        .ok_or_else(|| PnkError::new("schema:game.engine", format!("unknown game engine {engine_str:?}")))?;
+    let engine = GameEngine::parse(engine_str).unwrap_or(GameEngine::Unknown);
     let game = GameSpec {
         program_id: program_id.to_string(),
         engine,
@@ -760,9 +796,9 @@ pub fn parse_kit_manifest(bytes: &[u8]) -> Result<KitManifest, PnkError> {
         anchors: opt_bool(cap_tbl, "anchors", false, "capabilities")?,
     };
 
-    let builds = parse_builds(&doc)?;
+    let builds = parse_builds(&doc).map_err(|e| e.in_kit(&abi))?;
     let build_order = build_order(decode_strict_utf8_lf(bytes, "kit.toml")?)?;
-    let modules = parse_modules(&doc)?;
+    let modules = parse_modules(&doc).map_err(|e| e.in_kit(&abi))?;
 
     Ok(KitManifest {
         id,
@@ -786,6 +822,7 @@ pub fn parse_kit_manifest(bytes: &[u8]) -> Result<KitManifest, PnkError> {
 
 /// Overall playability grade in `compat.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompatStatus {
     Perfect,
     Playable,
@@ -793,9 +830,23 @@ pub enum CompatStatus {
     Menus,
     Boots,
     Broken,
+    /// A word this library does not know.
+    Unknown,
 }
 
 impl CompatStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Perfect => "perfect",
+            Self::Playable => "playable",
+            Self::Ingame => "ingame",
+            Self::Menus => "menus",
+            Self::Boots => "boots",
+            Self::Broken => "broken",
+            Self::Unknown => "unknown",
+        }
+    }
+
     fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "perfect" => Self::Perfect,
@@ -811,13 +862,25 @@ impl CompatStatus {
 
 /// Verification confidence in `compat.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompatConfidence {
     DeviceVerified,
     CommunityTested,
     Experimental,
+    /// A word this library does not know.
+    Unknown,
 }
 
 impl CompatConfidence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DeviceVerified => "device-verified",
+            Self::CommunityTested => "community-tested",
+            Self::Experimental => "experimental",
+            Self::Unknown => "unknown",
+        }
+    }
+
     fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "device-verified" => Self::DeviceVerified,
@@ -830,6 +893,7 @@ impl CompatConfidence {
 
 /// Overall compatibility summary (`[overall]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OverallCompat {
     pub status: CompatStatus,
     pub confidence: CompatConfidence,
@@ -840,6 +904,7 @@ pub struct OverallCompat {
 
 /// Feature readiness matrix (`[features]`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct CompatFeatures {
     pub native_screen_fill: Option<String>,
     pub fps_60: Option<String>,
@@ -851,6 +916,7 @@ pub struct CompatFeatures {
 
 /// Device test evidence entry (`[[device_reports]]`).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct DeviceReport {
     pub device: String,
     pub soc: Option<String>,
@@ -877,11 +943,14 @@ pub struct DeviceReport {
 
 /// Known issue severity (`[[known_issues]].severity`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum IssueSeverity {
     Blocker,
     Major,
     Minor,
     Cosmetic,
+    /// A word this library does not know.
+    Unknown,
 }
 
 impl IssueSeverity {
@@ -898,6 +967,7 @@ impl IssueSeverity {
 
 /// Known issue entry (`[[known_issues]]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KnownIssue {
     pub id: String,
     pub severity: IssueSeverity,
@@ -908,6 +978,7 @@ pub struct KnownIssue {
 
 /// Parsed `compat.toml` (`pnk-compat/1`).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CompatReport {
     pub overall: OverallCompat,
     pub features: CompatFeatures,
@@ -915,15 +986,64 @@ pub struct CompatReport {
     pub known_issues: Vec<KnownIssue>,
 }
 
-fn check_vocab(val: Option<&str>, allowed: &[&str], field: &str) -> Result<Option<String>, PnkError> {
-    match val {
-        None => Ok(None),
-        Some(s) if allowed.contains(&s) => Ok(Some(s.to_string())),
-        Some(s) => Err(PnkError::new(
-            format!("schema:features.{field}"),
-            format!("invalid value {s:?} for {field}"),
-        )),
+/// The words of `[features]` in `compat.toml`.
+const FEATURE_WORDS: [(&str, &[&str]); 6] = [
+    ("native_screen_fill", &["full", "3d-only", "pillarbox-ui", "none"]),
+    ("fps_60", &["native", "stable", "partial", "unsupported"]),
+    ("audio", &["clean", "minor-glitches", "broken"]),
+    ("saves", &["working", "partial", "broken"]),
+    ("dual_screen_companion", &["supported", "community", "none"]),
+    ("online_local", &["supported", "local-only", "none"]),
+];
+
+/// The words of `kit.toml` and `compat.toml` this library does not know. A reader takes them, for they may come from a later
+/// version; who writes a kit wants to hear of them. Files that do not parse have none.
+pub fn unknown_words(kit_toml: &[u8], compat_toml: Option<&[u8]>) -> Vec<String> {
+    let table = |bytes: &[u8]| std::str::from_utf8(bytes).ok()?.parse::<Table>().ok();
+    let mut out = Vec::new();
+    let mut look = |file: &str, scope: String, t: Option<&Value>, key: &str, known: &dyn Fn(&str) -> bool| {
+        if let Some(w) = t.and_then(|t| t.get(key)).and_then(Value::as_str)
+            && !known(w)
+        {
+            out.push(format!("{file}: {scope}{key}: {w:?} is not a word of the format"));
+        }
+    };
+    let grade = |w: &str| CompatStatus::parse(w).is_some();
+    let kit = table(kit_toml).unwrap_or_default();
+    look("kit.toml", "[game] ".into(), kit.get("game"), "engine", &|w| {
+        GameEngine::parse(w).is_some()
+    });
+    for (v, b) in kit.get("builds").and_then(Value::as_table).into_iter().flatten() {
+        look("kit.toml", format!("[builds.{v:?}] "), Some(b), "status", &|w| {
+            BuildStatus::parse(w).is_some()
+        });
     }
+    for (name, m) in kit.get("modules").and_then(Value::as_table).into_iter().flatten() {
+        look("kit.toml", format!("[modules] {name}: "), Some(m), "impact", &|w| {
+            UpdateImpact::parse(w).is_some()
+        });
+    }
+    let compat = compat_toml.and_then(table).unwrap_or_default();
+    let overall = compat.get("overall");
+    look("compat.toml", "[overall] ".into(), overall, "status", &grade);
+    look("compat.toml", "[overall] ".into(), overall, "confidence", &|w| {
+        CompatConfidence::parse(w).is_some()
+    });
+    for (key, words) in FEATURE_WORDS {
+        look("compat.toml", "[features] ".into(), compat.get("features"), key, &|w| {
+            words.contains(&w)
+        });
+    }
+    let list = |key: &str| compat.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    for r in list("device_reports") {
+        look("compat.toml", "[[device_reports]] ".into(), Some(&r), "status", &grade);
+    }
+    for r in list("known_issues") {
+        look("compat.toml", "[[known_issues]] ".into(), Some(&r), "severity", &|w| {
+            IssueSeverity::parse(w).is_some()
+        });
+    }
+    out
 }
 
 /// Parses and validates `compat.toml` (`pnk-compat/1`).
@@ -931,11 +1051,9 @@ pub fn parse_compat_report(bytes: &[u8]) -> Result<CompatReport, PnkError> {
     let doc = parse_strict_toml(bytes, "pnk-compat/1", "compat.toml")?;
     let ov = req_table(&doc, "overall", "compat")?;
     let status_s = req_str(ov, "status", "overall")?;
-    let status = CompatStatus::parse(status_s)
-        .ok_or_else(|| PnkError::new("schema:overall.status", format!("unknown compat status {status_s:?}")))?;
+    let status = CompatStatus::parse(status_s).unwrap_or(CompatStatus::Unknown);
     let conf_s = req_str(ov, "confidence", "overall")?;
-    let confidence = CompatConfidence::parse(conf_s)
-        .ok_or_else(|| PnkError::new("schema:overall.confidence", format!("unknown confidence {conf_s:?}")))?;
+    let confidence = CompatConfidence::parse(conf_s).unwrap_or(CompatConfidence::Unknown);
     let overall = OverallCompat {
         status,
         confidence,
@@ -946,38 +1064,17 @@ pub fn parse_compat_report(bytes: &[u8]) -> Result<CompatReport, PnkError> {
 
     let features = match opt_table(&doc, "features", "compat")? {
         None => CompatFeatures::default(),
-        Some(ft) => CompatFeatures {
-            native_screen_fill: check_vocab(
-                opt_str(ft, "native_screen_fill", "features")?,
-                &["full", "3d-only", "pillarbox-ui", "none"],
-                "native_screen_fill",
-            )?,
-            fps_60: check_vocab(
-                opt_str(ft, "fps_60", "features")?,
-                &["native", "stable", "partial", "unsupported"],
-                "fps_60",
-            )?,
-            audio: check_vocab(
-                opt_str(ft, "audio", "features")?,
-                &["clean", "minor-glitches", "broken"],
-                "audio",
-            )?,
-            saves: check_vocab(
-                opt_str(ft, "saves", "features")?,
-                &["working", "partial", "broken"],
-                "saves",
-            )?,
-            dual_screen_companion: check_vocab(
-                opt_str(ft, "dual_screen_companion", "features")?,
-                &["supported", "community", "none"],
-                "dual_screen_companion",
-            )?,
-            online_local: check_vocab(
-                opt_str(ft, "online_local", "features")?,
-                &["supported", "local-only", "none"],
-                "online_local",
-            )?,
-        },
+        Some(ft) => {
+            let word = |key| opt_str(ft, key, "features").map(|v| v.map(str::to_string));
+            CompatFeatures {
+                native_screen_fill: word("native_screen_fill")?,
+                fps_60: word("fps_60")?,
+                audio: word("audio")?,
+                saves: word("saves")?,
+                dual_screen_companion: word("dual_screen_companion")?,
+                online_local: word("online_local")?,
+            }
+        }
     };
 
     let mut device_reports = Vec::new();
@@ -990,8 +1087,7 @@ pub fn parse_compat_report(bytes: &[u8]) -> Result<CompatReport, PnkError> {
                 .as_table()
                 .ok_or_else(|| PnkError::new("schema:device_reports", "entry must be a table"))?;
             let st_s = req_str(t, "status", "device_reports")?;
-            let st = CompatStatus::parse(st_s)
-                .ok_or_else(|| PnkError::new("schema:device_reports.status", format!("unknown status {st_s:?}")))?;
+            let st = CompatStatus::parse(st_s).unwrap_or(CompatStatus::Unknown);
             device_reports.push(DeviceReport {
                 device: req_str(t, "device", "device_reports")?.to_string(),
                 soc: opt_str(t, "soc", "device_reports")?.map(str::to_string),
@@ -1028,8 +1124,7 @@ pub fn parse_compat_report(bytes: &[u8]) -> Result<CompatReport, PnkError> {
                 .as_table()
                 .ok_or_else(|| PnkError::new("schema:known_issues", "entry must be a table"))?;
             let sev_s = req_str(t, "severity", "known_issues")?;
-            let sev = IssueSeverity::parse(sev_s)
-                .ok_or_else(|| PnkError::new("schema:known_issues.severity", format!("unknown severity {sev_s:?}")))?;
+            let sev = IssueSeverity::parse(sev_s).unwrap_or(IssueSeverity::Unknown);
             known_issues.push(KnownIssue {
                 id: req_str(t, "id", "known_issues")?.to_string(),
                 severity: sev,

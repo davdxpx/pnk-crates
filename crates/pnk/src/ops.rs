@@ -11,11 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pnk_format::container::is_valid_entry_path;
 use pnk_format::{
-    BaselineCompatibility, BaselineWindow, ChangeKind, CompatConfidence, CompatStatus, KitManifest, MAX_ARCHIVE_BYTES,
-    MAX_MANIFEST_BYTES, ModuleDigest, PnkError, SignatureState, TrustPolicy, TrustTier, UpdateImpact, diff_kits,
-    parse_kit_manifest, validate_zero_game_data,
+    BaselineWindow, KitManifest, MAX_ARCHIVE_BYTES, MAX_MANIFEST_BYTES, ModuleDigest, PnkError, TrustPolicy, TrustTier,
+    UpdateImpact, diff_kits, is_valid_entry_path, parse_kit_manifest, validate_zero_game_data,
 };
 use pnk_profile::{compile_profile_bin, convert_game_tsv, parse_runtime_toml, verify_profile_bin};
 use serde::Serialize;
@@ -26,6 +24,7 @@ static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Serializable engine hold entry for probe results.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct EngineHoldDto {
     pub gate: String,
     pub reason: String,
@@ -33,6 +32,7 @@ pub struct EngineHoldDto {
 
 /// Serializable capability gate summary (`auto_allowed` | `notice_required` | `opt_in_off_by_default` | `not_requested`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct CapabilitySummaryDto {
     pub runtime_tuning: String,
     pub typed_patches: String,
@@ -48,6 +48,7 @@ pub struct CapabilitySummaryDto {
 
 /// Serializable module digest entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct ModuleDigestDto {
     pub sha256: String,
     pub code_sha256: Option<String>,
@@ -56,6 +57,7 @@ pub struct ModuleDigestDto {
 
 /// JSON-serializable result of `probe_kit_bytes` / `probe_kit_file`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct ProbeKitResult {
     pub id: String,
     pub title_id: String,
@@ -88,6 +90,7 @@ pub struct ProbeKitResult {
 
 /// JSON-serializable result of `install_kit_file`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct InstallKitResult {
     pub id: String,
     pub title_id: String,
@@ -102,6 +105,7 @@ pub struct InstallKitResult {
 
 /// JSON-serializable result of `compile_profile_file`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct CompileProfileResult {
     pub title_id: String,
     pub engine_preset: String,
@@ -113,6 +117,7 @@ pub struct CompileProfileResult {
 
 /// Serializable changed-module record for `diff_kit_impact_files`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct ModuleChangeDto {
     pub module: String,
     pub kind: String,
@@ -121,6 +126,7 @@ pub struct ModuleChangeDto {
 
 /// JSON-serializable result of `diff_kit_impact_files`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct DiffKitImpactResult {
     pub id: String,
     pub title_id: String,
@@ -174,71 +180,6 @@ fn read_bounded_file(path: &Path, max_bytes: usize, context: &str) -> Result<Vec
     fs::read(path).map_err(|e| PnkError::new("io", format!("{context} ({}): {e}", path.display())))
 }
 
-fn sig_state_str(s: SignatureState) -> &'static str {
-    match s {
-        SignatureState::Verified => "verified",
-        SignatureState::Unsigned => "unsigned",
-        SignatureState::UnknownKey => "unknown_key",
-        SignatureState::Revoked => "revoked",
-        SignatureState::Invalid => "invalid",
-    }
-}
-
-fn tier_str_and_level(tier: TrustTier) -> (&'static str, u8) {
-    match tier {
-        TrustTier::Official => ("official", 0),
-        TrustTier::TrustedCreator => ("trusted_creator", 1),
-        TrustTier::LocalUnsigned => ("local_unsigned", 2),
-    }
-}
-
-fn compat_status_str(s: CompatStatus) -> &'static str {
-    match s {
-        CompatStatus::Perfect => "perfect",
-        CompatStatus::Playable => "playable",
-        CompatStatus::Ingame => "ingame",
-        CompatStatus::Menus => "menus",
-        CompatStatus::Boots => "boots",
-        CompatStatus::Broken => "broken",
-    }
-}
-
-fn compat_conf_str(c: CompatConfidence) -> &'static str {
-    match c {
-        CompatConfidence::DeviceVerified => "device-verified",
-        CompatConfidence::CommunityTested => "community-tested",
-        CompatConfidence::Experimental => "experimental",
-    }
-}
-
-fn baseline_status_str(compat: BaselineCompatibility) -> String {
-    match compat {
-        BaselineCompatibility::InWindow => "in_window".to_string(),
-        BaselineCompatibility::InWindowWithHolds(n) => format!("in_window_with_holds:{n}"),
-        BaselineCompatibility::BelowFloor { .. } => "below_floor".to_string(),
-        BaselineCompatibility::AboveCurrent { .. } => "above_current".to_string(),
-    }
-}
-
-fn action_for_impact(impact: UpdateImpact) -> &'static str {
-    match impact {
-        UpdateImpact::None => "none",
-        UpdateImpact::Meta => "meta_only",
-        UpdateImpact::Play => "play_only",
-        UpdateImpact::Content => "rebuild_content",
-        UpdateImpact::Shaders => "rebuild_shaders",
-        UpdateImpact::Code => "rebuild_code",
-    }
-}
-
-fn change_kind_str(kind: ChangeKind) -> &'static str {
-    match kind {
-        ChangeKind::Added => "added",
-        ChangeKind::Removed => "removed",
-        ChangeKind::Modified => "modified",
-    }
-}
-
 /// Validates and probes an in-memory `.pnk` v1 archive for UI capability sheets and CLI checks.
 pub fn probe_kit_bytes(
     data: &[u8],
@@ -246,7 +187,7 @@ pub fn probe_kit_bytes(
     window: Option<BaselineWindow>,
 ) -> Result<ProbeKitResult, PnkError> {
     let kit = crate::load(data, policy)?;
-    let (tier, tier_level) = tier_str_and_level(kit.verification.tier);
+    let tier = kit.verification.tier;
     let m: &KitManifest = &kit.manifest;
 
     let modules = m
@@ -298,23 +239,17 @@ pub fn probe_kit_bytes(
             .collect(),
         needs: m.abi.needs.clone(),
         builds: KitBuild::of(m),
-        baseline_status: window.map(|w| baseline_status_str(m.abi.check_baseline(w))),
-        signature_state: sig_state_str(kit.verification.state).to_string(),
-        tier: tier.to_string(),
-        tier_level,
+        baseline_status: window.map(|w| m.abi.check_baseline(w).describe()),
+        signature_state: kit.verification.state.as_str().to_string(),
+        tier: tier.as_str().to_string(),
+        tier_level: tier.level(),
         verified_key_ids: kit.verification.verified_key_ids,
         delegated_by_root: kit.verification.delegated_by_root,
         delegation_role: kit.verification.delegation_role,
         capabilities,
         modules,
-        compat_status: kit
-            .compat
-            .as_ref()
-            .map(|c| compat_status_str(c.overall.status).to_string()),
-        compat_confidence: kit
-            .compat
-            .as_ref()
-            .map(|c| compat_conf_str(c.overall.confidence).to_string()),
+        compat_status: kit.compat.as_ref().map(|c| c.overall.status.as_str().to_string()),
+        compat_confidence: kit.compat.as_ref().map(|c| c.overall.confidence.as_str().to_string()),
         has_runtime_profile: kit.runtime.is_some(),
         has_patches: kit.patches.is_some(),
         has_anchors: kit.anchors.is_some(),
@@ -374,7 +309,7 @@ pub fn install_kit_file(
 ) -> Result<InstallKitResult, PnkError> {
     let bytes = read_bounded_file(pnk_path, MAX_ARCHIVE_BYTES, "install_kit")?;
     let kit = crate::load(&bytes, policy)?;
-    let (tier, tier_level) = tier_str_and_level(kit.verification.tier);
+    let tier = kit.verification.tier;
     if kit.verification.tier == TrustTier::LocalUnsigned && !allow_tier2 {
         return Err(PnkError::new(
             "tier_gate",
@@ -472,8 +407,8 @@ pub fn install_kit_file(
         id: kit.manifest.id,
         title_id: kit.manifest.title_id,
         version: kit.manifest.version,
-        tier: tier.to_string(),
-        tier_level,
+        tier: tier.as_str().to_string(),
+        tier_level: tier.level(),
         extracted_files,
         profile_bin_path,
         profile_bin_bytes,
@@ -534,7 +469,7 @@ pub fn diff_kit_impact_files(
         title_id: candidate.manifest.title_id,
         installed_version: Some(old_manifest.version),
         candidate_version: candidate.manifest.version,
-        action: action_for_impact(diff.impact).to_string(),
+        action: diff.impact.action().to_string(),
         impact: diff.impact.as_str().to_string(),
         metadata_changed: diff.metadata_changed,
         changes: diff
@@ -542,7 +477,7 @@ pub fn diff_kit_impact_files(
             .into_iter()
             .map(|c| ModuleChangeDto {
                 module: c.module,
-                kind: change_kind_str(c.kind).to_string(),
+                kind: c.kind.as_str().to_string(),
                 impact: c.impact.as_str().to_string(),
             })
             .collect(),
