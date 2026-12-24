@@ -10,5 +10,16 @@ The first stable version. Since the commit Peanuts Native 0.2.3 was developed wi
   without the field is read as before, and a status this library does not know counts as `untested`.
 - `game.tsv`: the keys `d16_pass_end`, `option_group`, `tail_declared_sizes` and `tail_release` convert.
 - `KitManifest::build_order` keeps the order of `[builds]`. `BuildStatus::parse` and `BuildStatus::as_str` are public.
-- `PnkFeedEntry` and `OlderKit` have a default.
+- What a later version may add no longer breaks this one: unknown words in `kit.toml` and `compat.toml`, unknown roles in `delegations.toml`, unreadable
+  feed entries. The README lists what a reader does with each. `needs_newer_app` is the code of a kit that needs more than this library knows.
+- A `kit.cert` with the role `maintainer` gives the tier trusted creator, as `delegations.toml` does. It gave official.
+- A `kit.cert` that cannot be used no longer blocks a kit whose key is known.
+- Versions order as in SemVer, with pre-releases and any count of numbers. A feed with odd versions could stop the reader.
+- An archive has one reading: plain names, no gaps, comments, extra fields or data descriptors, `.toml` files up to 1 MiB.
+- `diff_kits` reports changes of `kit.toml`'s own tables: baseline and holds, capabilities, and what a game version is built from. A changed `status` or
+  `needs` alone asks for nothing to be built.
+- `PnkFeedManifest::serial` and the answer's `serial`: a number that grows with every feed.
+- `parse_runtime_config` knows every engine family `convert_game_tsv` writes. It refused 66 of the 282 converted profiles.
+- The API is ready to grow: public types are `#[non_exhaustive]` with constructors, the modules and TOML types behind them are private, and
+  `compare_versions`, `unknown_words`, `max_entry_bytes` and `is_valid_entry_path` are public.
 - The tests run on Linux and Windows, and all 282 game profiles of Peanuts Native convert in each run.

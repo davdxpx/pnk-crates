@@ -1,14 +1,18 @@
 //! Parser for `profile/patches.toml` (`patch-ops/1` typed operations and gated `[[raw_cut]]`).
 
+use std::collections::BTreeMap;
+
 use toml::Value;
 
+use pnk_format::Capabilities;
 use pnk_format::PnkError;
-use pnk_format::manifest::{Capabilities, opt_str, opt_str_list, parse_strict_toml, req_str};
+use pnk_format::internal::{opt_str, opt_str_list, parse_strict_toml, req_str};
 
 type Table = toml::map::Map<String, Value>;
 
 /// Target location for a patch operation or raw code cut.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PatchSite {
     Offset(u64),
     Pattern {
@@ -20,6 +24,7 @@ pub enum PatchSite {
 
 /// Aspect formula kind for `aspect_float`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AspectFormula {
     Ratio,
     InvRatio,
@@ -41,6 +46,7 @@ impl AspectFormula {
 
 /// Closed 11-operation typed patch vocabulary (`patch-ops/1`).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum TypedPatchOp {
     Nop {
         count: u8,
@@ -65,7 +71,8 @@ pub enum TypedPatchOp {
     FpsStep {
         step_kind: Option<String>,
         target_fps: Option<u32>,
-        steps: Vec<Table>,
+        /// Each step's keys and values as written, numbers and booleans as text.
+        steps: Vec<BTreeMap<String, String>>,
     },
     AspectFloat {
         formula: AspectFormula,
@@ -85,6 +92,7 @@ pub enum TypedPatchOp {
 
 /// One typed patch entry in `profile/patches.toml`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct TypedPatch {
     pub id: Option<String>,
     pub module: String,
@@ -97,6 +105,7 @@ pub struct TypedPatch {
 
 /// One gated arbitrary machine-code cut (`[[raw_cut]]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RawCut {
     pub id: Option<String>,
     pub module: String,
@@ -110,6 +119,7 @@ pub struct RawCut {
 
 /// Parsed `profile/patches.toml` (`patch-ops/1`).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PatchManifest {
     pub ops: Vec<TypedPatch>,
     pub raw_cuts: Vec<RawCut>,
@@ -195,7 +205,7 @@ fn parse_u64_or_hex(val: &Value) -> Option<u64> {
     }
 }
 
-pub fn parse_site(val: &Value, scope: &str) -> Result<PatchSite, PnkError> {
+pub(crate) fn parse_site(val: &Value, scope: &str) -> Result<PatchSite, PnkError> {
     if let Some(off) = parse_u64_or_hex(val) {
         return Ok(PatchSite::Offset(off));
     }
@@ -223,7 +233,7 @@ pub fn parse_site(val: &Value, scope: &str) -> Result<PatchSite, PnkError> {
         None => None,
         Some(sec @ ("code" | "rodata" | "data")) => Some(sec.to_string()),
         Some(other) => {
-            return Err(PnkError::new(
+            return Err(PnkError::unknown_word(
                 format!("schema:{scope}.site.section"),
                 format!("unknown site section {other:?}"),
             ));
@@ -271,6 +281,10 @@ fn req_f32(t: &Table, key: &str, scope: &str) -> Result<f32, PnkError> {
         ));
     }
     Ok(val)
+}
+
+fn scalar_text(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_string)
 }
 
 fn is_w_reg(r: &str) -> bool {
@@ -397,7 +411,7 @@ fn parse_typed_op(t: &Table, scope: &str) -> Result<TypedPatch, PnkError> {
             let (site, expect) = req_site_and_expect(t, scope)?;
             let mode = req_str(t, "mode", scope)?;
             if mode != "from_target_fps" {
-                return Err(PnkError::new(
+                return Err(PnkError::unknown_word(
                     "schema:op.mode",
                     format!("unsupported fps_interval mode {mode:?}"),
                 ));
@@ -424,7 +438,7 @@ fn parse_typed_op(t: &Table, scope: &str) -> Result<TypedPatch, PnkError> {
                     .iter()
                     .map(|item| {
                         item.as_table()
-                            .cloned()
+                            .map(|t| t.iter().map(|(k, v)| (k.clone(), scalar_text(v))).collect())
                             .ok_or_else(|| PnkError::new("schema:op.steps", "each fps_step entry must be a table"))
                     })
                     .collect::<Result<Vec<_>, _>>()?,
@@ -455,7 +469,7 @@ fn parse_typed_op(t: &Table, scope: &str) -> Result<TypedPatch, PnkError> {
             let (site, expect) = req_site_and_expect(t, scope)?;
             let formula_s = req_str(t, "formula", scope)?;
             let formula = AspectFormula::parse(formula_s).ok_or_else(|| {
-                PnkError::new(
+                PnkError::unknown_word(
                     "schema:op.formula",
                     format!("unknown aspect_float formula {formula_s:?}"),
                 )
@@ -505,7 +519,7 @@ fn parse_typed_op(t: &Table, scope: &str) -> Result<TypedPatch, PnkError> {
             )
         }
         other => {
-            return Err(PnkError::new(
+            return Err(PnkError::unknown_word(
                 "schema:op",
                 format!("unknown patch-ops/1 operation {other:?}"),
             ));

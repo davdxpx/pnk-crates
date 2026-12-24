@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use pnk_profile::{
-    KeyBucket, compile_profile_bin, convert_game_tsv, parse_runtime_toml, serialize_runtime_toml, verify_profile_bin,
+    KeyBucket, compile_profile_bin, convert_game_tsv, parse_runtime_config, parse_runtime_toml, serialize_runtime_toml,
+    verify_profile_bin,
 };
 
 #[test]
@@ -196,6 +197,9 @@ fn converts_real_game_tsv_profiles_when_env_set() {
                 let reparsed = parse_runtime_toml(toml_str.as_bytes()).expect("reparse runtime.toml");
                 assert_eq!(reparsed.metadata.title_id, conv.runtime.metadata.title_id);
                 assert_eq!(reparsed.engine.preset, conv.runtime.engine.preset);
+                if let Err(e) = parse_runtime_config(toml_str.as_bytes()) {
+                    failures.push(format!("{game_id}: {e}"));
+                }
 
                 let t0 = Instant::now();
                 let bin = compile_profile_bin(&reparsed, reparsed.metadata.baseline);

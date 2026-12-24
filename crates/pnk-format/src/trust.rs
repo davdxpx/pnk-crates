@@ -10,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::container::sha256_bytes;
-use crate::delegation::{check_date_window, inspect_kit_cert, is_valid_utc_date};
+use crate::delegation::{KitCert, check_date_window, inspect_kit_cert, is_valid_utc_date};
 use crate::error::PnkError;
 use crate::manifest::{Capabilities, decode_strict_utf8_lf};
 
@@ -18,6 +18,7 @@ pub(crate) const SIG_PREFIX: &str = "# mncf-signature: ";
 
 /// Signature verification status for `kit.sig`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SignatureState {
     Verified,
     Unsigned,
@@ -28,14 +29,47 @@ pub enum SignatureState {
 
 /// 3-tier trust classification for a `.pnk` kit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TrustTier {
     Official,
     TrustedCreator,
     LocalUnsigned,
 }
 
+impl SignatureState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Unsigned => "unsigned",
+            Self::UnknownKey => "unknown_key",
+            Self::Revoked => "revoked",
+            Self::Invalid => "invalid",
+        }
+    }
+}
+
+impl TrustTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Official => "official",
+            Self::TrustedCreator => "trusted_creator",
+            Self::LocalUnsigned => "local_unsigned",
+        }
+    }
+
+    /// 0 for the most trust.
+    pub fn level(self) -> u8 {
+        match self {
+            Self::Official => 0,
+            Self::TrustedCreator => 1,
+            Self::LocalUnsigned => 2,
+        }
+    }
+}
+
 /// Configured trust keys and revocations (`mncf-keys/1` equivalent).
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct TrustPolicy {
     pub official_keys: HashMap<String, [u8; 32]>,
     pub trusted_creator_keys: HashMap<String, [u8; 32]>,
@@ -46,6 +80,7 @@ pub struct TrustPolicy {
 
 /// Verification outcome for a `.pnk` manifest + `kit.sig` (+ optional `kit.cert`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KitVerification {
     pub state: SignatureState,
     pub tier: TrustTier,
@@ -56,6 +91,7 @@ pub struct KitVerification {
 
 /// Canonical capability gate states matching `02-trust-and-patch-ops.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CapabilityGateState {
     NotRequested,
     AutoAllowed,
@@ -76,6 +112,7 @@ impl CapabilityGateState {
 
 /// Effective runtime capability policy derived from `TrustTier` and declared `[capabilities]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CapabilityDecision {
     pub runtime_tuning: CapabilityGateState,
     pub typed_patches: CapabilityGateState,
@@ -195,6 +232,32 @@ pub(crate) fn verify_sig_lines(
     })
 }
 
+/// The certificate when it may vouch for a kit of `title_id` today; `None` when no root key of the policy signed it, or its role
+/// is one this library does not know.
+fn usable_cert(cert_bytes: &[u8], title_id: &str, policy: &TrustPolicy) -> Result<Option<KitCert>, PnkError> {
+    let (cert, root_trusted) = match inspect_kit_cert(cert_bytes, &policy.root_keys, &policy.revoked_key_ids) {
+        Err(e) if e.code == "schema:cert.role" && e.is_unknown_word() => return Ok(None),
+        r => r?,
+    };
+    if !root_trusted {
+        return Ok(None);
+    }
+    let scope = &cert.scope_title_ids;
+    if !scope.is_empty() && !scope.iter().any(|t| t.eq_ignore_ascii_case(title_id)) {
+        return Err(PnkError::new(
+            "scope",
+            format!("kit.cert does not authorize title_id {title_id:?}"),
+        ));
+    }
+    check_date_window(
+        cert.valid_from.as_deref(),
+        cert.expires_at.as_deref(),
+        policy.now_utc_date.as_deref(),
+        "kit.cert",
+    )?;
+    Ok(Some(cert))
+}
+
 /// Verifies `kit.sig` (and optional inline `kit.cert`) over `SHA-256(kit.toml)` against `manifest_signers` and `policy`.
 pub fn verify_kit_signature_with_cert(
     kit_toml: &[u8],
@@ -226,32 +289,10 @@ pub fn verify_kit_signature_with_cert(
         });
     };
 
-    let authorized_cert = if let Some(cert_bytes) = kit_cert {
-        let (cert, root_trusted) = inspect_kit_cert(cert_bytes, &policy.root_keys, &policy.revoked_key_ids)?;
-        if root_trusted {
-            if !cert.scope_title_ids.is_empty()
-                && !cert
-                    .scope_title_ids
-                    .iter()
-                    .any(|scoped| scoped.eq_ignore_ascii_case(title_id))
-            {
-                return Err(PnkError::new(
-                    "scope",
-                    format!("kit.cert does not authorize title_id {title_id:?}"),
-                ));
-            }
-            check_date_window(
-                cert.valid_from.as_deref(),
-                cert.expires_at.as_deref(),
-                policy.now_utc_date.as_deref(),
-                "kit.cert",
-            )?;
-            Some(cert)
-        } else {
-            None
-        }
-    } else {
-        None
+    // A certificate only adds trust. One that cannot be used decides nothing for a kit whose key the policy knows anyway.
+    let (authorized_cert, cert_problem) = match kit_cert.map(|c| usable_cert(c, title_id, policy)).transpose() {
+        Ok(cert) => (cert.flatten(), None),
+        Err(e) => (None, Some(e)),
     };
 
     let text = decode_strict_utf8_lf(sig_bytes, "kit.sig")?;
@@ -295,51 +336,35 @@ pub fn verify_kit_signature_with_cert(
         return Err(PnkError::new("revoked", "kit.sig references a revoked signing key"));
     }
 
-    let any_official = outcome
-        .verified_ids
-        .iter()
-        .any(|id| policy.official_keys.contains_key(id));
-    let delegated_match = authorized_cert.as_ref().and_then(|cert| {
-        outcome
-            .verified_ids
-            .iter()
-            .any(|id| id == &cert.delegated_key_id)
-            .then(|| (cert.signed_by_root_key_id.clone(), cert.role.as_str().to_string()))
-    });
-    let any_creator = outcome
-        .verified_ids
-        .iter()
-        .any(|id| policy.trusted_creator_keys.contains_key(id));
-
-    if any_official || delegated_match.is_some() {
-        let (delegated_by_root, delegation_role) = match delegated_match {
-            Some((root_id, role)) => (Some(root_id), Some(role)),
-            None => (None, None),
-        };
-        Ok(KitVerification {
-            state: SignatureState::Verified,
-            tier: TrustTier::Official,
-            verified_key_ids: outcome.verified_ids,
-            delegated_by_root,
-            delegation_role,
-        })
-    } else if any_creator {
-        Ok(KitVerification {
-            state: SignatureState::Verified,
-            tier: TrustTier::TrustedCreator,
-            verified_key_ids: outcome.verified_ids,
-            delegated_by_root: None,
-            delegation_role: None,
-        })
-    } else {
-        Ok(KitVerification {
-            state: SignatureState::UnknownKey,
-            tier: TrustTier::LocalUnsigned,
-            verified_key_ids: outcome.verified_ids,
-            delegated_by_root: None,
-            delegation_role: None,
-        })
+    let known = |keys: &HashMap<String, [u8; 32]>| outcome.verified_ids.iter().any(|id| keys.contains_key(id));
+    let (any_official, any_creator) = (known(&policy.official_keys), known(&policy.trusted_creator_keys));
+    if let Some(e) = cert_problem
+        && !any_official
+        && !any_creator
+    {
+        return Err(e);
     }
+    let cert = authorized_cert.filter(|c| outcome.verified_ids.contains(&c.delegated_key_id));
+    let cert_tier = cert.as_ref().map(|c| c.role.tier());
+
+    let tier = if any_official || cert_tier == Some(TrustTier::Official) {
+        TrustTier::Official
+    } else if any_creator || cert_tier == Some(TrustTier::TrustedCreator) {
+        TrustTier::TrustedCreator
+    } else {
+        TrustTier::LocalUnsigned
+    };
+    Ok(KitVerification {
+        state: if tier == TrustTier::LocalUnsigned {
+            SignatureState::UnknownKey
+        } else {
+            SignatureState::Verified
+        },
+        tier,
+        verified_key_ids: outcome.verified_ids,
+        delegated_by_root: cert.as_ref().map(|c| c.signed_by_root_key_id.clone()),
+        delegation_role: cert.map(|c| c.role.as_str().to_string()),
+    })
 }
 
 /// Verifies `kit.sig` over `SHA-256(kit.toml)` against `signers` and `policy`.

@@ -1,12 +1,13 @@
 //! Parser for `profile/anchors.toml` (`pnk-anchors/1`).
 
-use pnk_format::manifest::{opt_str, parse_strict_toml, req_str};
+use pnk_format::internal::{opt_str, parse_strict_toml, req_str};
 use pnk_format::{Capabilities, PnkError};
 
 use crate::patches::{PatchSite, parse_byte_pattern, parse_hex_bytes, parse_site};
 
 /// Anchor category in `profile/anchors.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AnchorKind {
     CodeHook,
     DataPtr,
@@ -26,6 +27,7 @@ impl AnchorKind {
 
 /// One named game anchor in `profile/anchors.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AnchorEntry {
     pub name: String,
     pub kind: AnchorKind,
@@ -40,6 +42,7 @@ pub struct AnchorEntry {
 
 /// Parsed `profile/anchors.toml` (`pnk-anchors/1`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct AnchorsManifest {
     pub anchors: Vec<AnchorEntry>,
 }
@@ -59,8 +62,9 @@ pub fn parse_anchors(bytes: &[u8]) -> Result<AnchorsManifest, PnkError> {
                 .ok_or_else(|| PnkError::new("schema:anchor", "entry must be a table"))?;
             let name = req_str(t, "name", &scope)?.to_string();
             let kind_s = req_str(t, "kind", &scope)?;
-            let kind = AnchorKind::parse(kind_s)
-                .ok_or_else(|| PnkError::new("schema:anchor.kind", format!("unknown anchor kind {:?}", kind_s)))?;
+            let kind = AnchorKind::parse(kind_s).ok_or_else(|| {
+                PnkError::unknown_word("schema:anchor.kind", format!("unknown anchor kind {:?}", kind_s))
+            })?;
             let module = opt_str(t, "module", &scope)?.unwrap_or("main").to_string();
             let build = opt_str(t, "build", &scope)?.map(str::to_string);
             let site_val = t

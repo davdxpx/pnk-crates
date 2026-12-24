@@ -14,10 +14,11 @@ use toml::Value;
 use crate::container::sha256_bytes;
 use crate::error::PnkError;
 use crate::manifest::{TomlTable, decode_strict_utf8_lf, is_hex, opt_str, opt_str_list, parse_strict_toml, req_str};
-use crate::trust::{SIG_PREFIX, format_signature_line, key_id_hex, verify_sig_lines};
+use crate::trust::{SIG_PREFIX, TrustTier, format_signature_line, key_id_hex, verify_sig_lines};
 
 /// Authorized role for a delegated signing key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DelegationRole {
     OfficialCatalog,
     TrustedCi,
@@ -35,6 +36,14 @@ impl DelegationRole {
         })
     }
 
+    /// The trust of a kit signed by a key with this role, whether `delegations.toml` or a `kit.cert` names it.
+    pub fn tier(self) -> TrustTier {
+        match self {
+            Self::OfficialCatalog | Self::TrustedCi => TrustTier::Official,
+            Self::Maintainer => TrustTier::TrustedCreator,
+        }
+    }
+
     /// Canonical snake_case role name.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -47,6 +56,7 @@ impl DelegationRole {
 
 /// One delegated signing key entry in `delegations.toml` (`pnk-delegations/1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DelegationEntry {
     pub key_id: String,
     pub pubkey: [u8; 32],
@@ -57,10 +67,28 @@ pub struct DelegationEntry {
     pub note: Option<String>,
 }
 
+impl DelegationEntry {
+    /// A delegation for every title, without dates or a note.
+    pub fn new(pubkey: [u8; 32], role: DelegationRole) -> Self {
+        Self {
+            key_id: key_id_hex(&pubkey),
+            pubkey,
+            role,
+            scope_title_ids: Vec::new(),
+            valid_from: None,
+            expires_at: None,
+            note: None,
+        }
+    }
+}
+
 /// Signed `delegations.toml` (`pnk-delegations/1`) document.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DelegationsDoc {
     pub entries: Vec<DelegationEntry>,
+    /// The roles of entries left out because this library does not know them. Whoever writes the document again would lose them.
+    pub skipped_roles: Vec<String>,
     pub signed_by_root_key_ids: Vec<String>,
     /// Monotonic document serial for rollback protection; `0` when the field is absent.
     pub serial: u64,
@@ -68,14 +96,27 @@ pub struct DelegationsDoc {
 
 /// One revoked key record in `revocations.toml` (`pnk-revocations/1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RevocationEntry {
     pub key_id: String,
     pub revoked_on: Option<String>,
     pub reason: Option<String>,
 }
 
+impl RevocationEntry {
+    /// A revocation without a date or a reason.
+    pub fn new(key_id: impl Into<String>) -> Self {
+        Self {
+            key_id: key_id.into(),
+            revoked_on: None,
+            reason: None,
+        }
+    }
+}
+
 /// Signed `revocations.toml` (`pnk-revocations/1`) document.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RevocationsDoc {
     pub entries: Vec<RevocationEntry>,
     pub signed_by_root_key_ids: Vec<String>,
@@ -92,6 +133,7 @@ impl RevocationsDoc {
 
 /// Inline single-key delegation certificate (`kit.cert`, `pnk-cert/1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KitCert {
     pub delegated_pubkey: [u8; 32],
     pub delegated_key_id: String,
@@ -444,12 +486,19 @@ pub fn parse_and_verify_delegations(
     let items = extract_array_of_tables(&doc, "delegations", "delegation", "delegations.toml")?;
 
     let mut entries = Vec::with_capacity(items.len());
+    let mut skipped_roles = Vec::new();
     let mut seen_ids = HashSet::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
         let scope = format!("delegations[{idx}]");
         let t = item
             .as_table()
             .ok_or_else(|| PnkError::new("schema:delegations", format!("{scope} must be a table")))?;
+        // A role from a later version gives no trust here, and must not cost the reader the keys it knows.
+        let role_str = req_str(t, "role", &scope)?;
+        let Some(role) = DelegationRole::parse(role_str) else {
+            skipped_roles.push(role_str.to_string());
+            continue;
+        };
         let (key_id, pubkey) = parse_key_id_matching_pubkey(t, "key_id", "pubkey", &scope)?;
         if !seen_ids.insert(key_id.clone()) {
             return Err(PnkError::new(
@@ -457,13 +506,6 @@ pub fn parse_and_verify_delegations(
                 format!("duplicate delegation entry for key_id {key_id}"),
             ));
         }
-        let role_str = req_str(t, "role", &scope)?;
-        let role = DelegationRole::parse(role_str).ok_or_else(|| {
-            PnkError::new(
-                format!("schema:{scope}.role"),
-                format!("unknown delegation role {role_str:?}"),
-            )
-        })?;
         let scope_title_ids = parse_scope_title_ids(t, &scope)?;
         let valid_from = parse_opt_date(t, "valid_from", &scope)?;
         let expires_at = parse_opt_date(t, "expires_at", &scope)?;
@@ -482,6 +524,7 @@ pub fn parse_and_verify_delegations(
 
     Ok(DelegationsDoc {
         entries,
+        skipped_roles,
         signed_by_root_key_ids: verified_ids,
         serial: parse_serial(&doc, "delegations.toml")?,
     })
@@ -563,7 +606,7 @@ pub(crate) fn inspect_kit_cert(
 
     let role_str = req_str(&doc, "role", "cert")?;
     let role = DelegationRole::parse(role_str)
-        .ok_or_else(|| PnkError::new("schema:cert.role", format!("unknown delegation role {role_str:?}")))?;
+        .ok_or_else(|| PnkError::unknown_word("schema:cert.role", format!("unknown delegation role {role_str:?}")))?;
     let scope_title_ids = parse_scope_title_ids(&doc, "cert")?;
     let valid_from = parse_opt_date(&doc, "valid_from", "cert")?;
     let expires_at = parse_opt_date(&doc, "expires_at", "cert")?;

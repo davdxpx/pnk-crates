@@ -82,9 +82,10 @@ fn probe_install_compile_and_diff_impact_end_to_end() {
     let seed = [5u8; 32];
     let vk = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
     let kid = key_id_hex(&vk);
-    let policy_official = TrustPolicy {
-        official_keys: HashMap::from([(kid, vk)]),
-        ..TrustPolicy::default()
+    let policy_official = {
+        let mut v = TrustPolicy::default();
+        v.official_keys = HashMap::from([(kid, vk)]);
+        v
     };
 
     let (pnk_v1, _) = make_kit_archive("1.0.0", 14, false, Some(&seed));
@@ -92,12 +93,7 @@ fn probe_install_compile_and_diff_impact_end_to_end() {
     fs::write(&pnk_v1_path, &pnk_v1).unwrap();
 
     // 1. probe_kit_file (Official) + JSON check
-    let probed = probe_kit_file(
-        &pnk_v1_path,
-        &policy_official,
-        Some(BaselineWindow { floor: 12, current: 16 }),
-    )
-    .unwrap();
+    let probed = probe_kit_file(&pnk_v1_path, &policy_official, Some(BaselineWindow::new(12, 16))).unwrap();
     assert_eq!(probed.tier, "official");
     assert_eq!(probed.tier_level, 0);
     assert_eq!(probed.baseline_status.as_deref(), Some("in_window"));
@@ -249,10 +245,11 @@ fn probe_kit_reports_delegated_root_and_role() {
     let path = dir.join("delegated.pnk");
     fs::write(&path, &zip).unwrap();
 
-    let policy = TrustPolicy {
-        root_keys: HashMap::from([(root_kid.clone(), root_vk)]),
-        now_utc_date: Some("2026-12-13".to_string()),
-        ..TrustPolicy::default()
+    let policy = {
+        let mut v = TrustPolicy::default();
+        v.root_keys = HashMap::from([(root_kid.clone(), root_vk)]);
+        v.now_utc_date = Some("2026-12-13".to_string());
+        v
     };
     let probed = probe_kit_file(&path, &policy, None).unwrap();
     assert_eq!(probed.tier, "official");
@@ -263,9 +260,10 @@ fn probe_kit_reports_delegated_root_and_role() {
     assert!(json.contains("\"delegation_role\":\"trusted_ci\""));
 
     // Omitting now_utc_date on dated kit.cert must fail with "expired"
-    let no_date_policy = TrustPolicy {
-        root_keys: HashMap::from([(root_kid, root_vk)]),
-        ..TrustPolicy::default()
+    let no_date_policy = {
+        let mut v = TrustPolicy::default();
+        v.root_keys = HashMap::from([(root_kid, root_vk)]);
+        v
     };
     assert_eq!(
         probe_kit_file(&path, &no_date_policy, None).unwrap_err().code,

@@ -14,6 +14,7 @@ use pnk_profile::{ResolvedBuild, RuntimeProfile, parse_runtime_toml, resolve_bui
 
 /// A fully verified and loaded `.pnk` v1 kit.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PnkKit {
     pub container: PnkContainer,
     pub manifest: KitManifest,
@@ -126,20 +127,21 @@ pub fn load(data: &[u8], policy: &TrustPolicy) -> Result<PnkKit, PnkError> {
     verify_modules(&container, &manifest)?;
     enforce_module_capabilities(&container, &manifest, verification.tier)?;
 
+    let newer = |e: PnkError| e.in_kit(&manifest.abi);
     let compat = match container.compat_toml() {
         Some(bytes) => Some(parse_compat_report(bytes)?),
         None => None,
     };
     let patches = match container.get("profile/patches.toml") {
-        Some(bytes) => Some(parse_patches_with_capabilities(bytes, &manifest.capabilities)?),
+        Some(bytes) => Some(parse_patches_with_capabilities(bytes, &manifest.capabilities).map_err(newer)?),
         None => None,
     };
     let anchors = match container.get("profile/anchors.toml") {
-        Some(bytes) => Some(parse_anchors_with_capabilities(bytes, &manifest.capabilities)?),
+        Some(bytes) => Some(parse_anchors_with_capabilities(bytes, &manifest.capabilities).map_err(newer)?),
         None => None,
     };
     let runtime = match container.get("profile/runtime.toml") {
-        Some(bytes) => Some(parse_runtime_toml(bytes)?),
+        Some(bytes) => Some(parse_runtime_toml(bytes).map_err(newer)?),
         None => None,
     };
 
