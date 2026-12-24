@@ -64,6 +64,8 @@ pub struct ShaderMigrationData {
     pub depth_split_after: Option<String>,
     /// `(shader_key, location)` pairs whose fragment input at `location` needs centroid interpolation.
     pub centroid_input: Vec<(String, u32)>,
+    /// Shader keys whose colourless draw into a D16 depth target ends the render pass after it.
+    pub d16_pass_end: Vec<String>,
 }
 
 /// Code/display-impact rows separated out of `game.tsv` into `patches.toml` / `display/screen.toml`.
@@ -760,6 +762,17 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
                     })?
                 };
                 shaders.centroid_input.push((first.to_string(), loc));
+                bump(KeyBucket::Shaders);
+            }
+            "d16_pass_end" => {
+                if first.is_empty() {
+                    return Err(ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: "d16_pass_end needs a shader key".into(),
+                    });
+                }
+                shaders.d16_pass_end.push(first.to_string());
                 bump(KeyBucket::Shaders);
             }
 
