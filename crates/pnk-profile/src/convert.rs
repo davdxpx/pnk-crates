@@ -64,6 +64,8 @@ pub struct ShaderMigrationData {
     pub depth_split_after: Option<String>,
     /// `(shader_key, location)` pairs whose fragment input at `location` needs centroid interpolation.
     pub centroid_input: Vec<(String, u32)>,
+    /// Shader keys whose colourless draw into a D16 depth target ends the render pass after it.
+    pub d16_pass_end: Vec<String>,
 }
 
 /// Code/display-impact rows separated out of `game.tsv` into `patches.toml` / `display/screen.toml`.
@@ -79,6 +81,8 @@ pub struct CodeDisplayMigrationData {
     pub aspect_plan: Vec<String>,
     pub aspect: Vec<String>,
     pub window_fn: Vec<String>,
+    /// `name, label, description` rows titling the options of one `group=<name>`.
+    pub option_group: Vec<String>,
     pub option_patch: Vec<String>,
     pub ue_malloc: Vec<String>,
     pub ue_fps_cvar: Option<String>,
@@ -762,6 +766,17 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
                 shaders.centroid_input.push((first.to_string(), loc));
                 bump(KeyBucket::Shaders);
             }
+            "d16_pass_end" => {
+                if first.is_empty() {
+                    return Err(ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: "d16_pass_end needs a shader key".into(),
+                    });
+                }
+                shaders.d16_pass_end.push(first.to_string());
+                bump(KeyBucket::Shaders);
+            }
 
             // --- Code & Display Module Boundary (`patches.toml` / `display/screen.toml`, `code` / `content` impact) ---
             // fps_plan is the older name of fpslocker_plan, still read everywhere (games/README.md)
@@ -803,6 +818,17 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
             }
             "window_fn" => {
                 code_disp.window_fn.push(joined);
+                bump(KeyBucket::PatchesOrDisplay);
+            }
+            "option_group" => {
+                if vals.len() < 3 || vals[..3].iter().any(|v| v.trim().is_empty()) {
+                    return Err(ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: "option_group needs a name, a label and a description".into(),
+                    });
+                }
+                code_disp.option_group.push(joined);
                 bump(KeyBucket::PatchesOrDisplay);
             }
             "option_patch" => {

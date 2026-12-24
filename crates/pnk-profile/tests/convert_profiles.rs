@@ -75,6 +75,33 @@ fn the_tail_keys_survive_the_round_trip() {
 }
 
 #[test]
+fn option_group_titles_its_options() {
+    let tsv = b"title_id\t010000000000BEEF\n\
+        program_id\t010000000000BEEF\n\
+        name\tSynthetic Game\n\
+        option_group\tdraw\tDraw distance\tHow far detail reaches.\n\
+        option\tDM_DRAW_FAR\tFar\tMore detail.\trestart group=draw\n";
+    let conv = convert_game_tsv("010000000000BEEF", tsv).expect("convert game.tsv with option_group");
+    assert_eq!(conv.patches_or_display.option_group.len(), 1);
+    assert_eq!(conv.runtime.options[0].group.as_deref(), Some("draw"));
+    let no_text = b"title_id\t010000000000BEEF\noption_group\tdraw\tDraw distance\n";
+    assert!(convert_game_tsv("010000000000BEEF", no_text).is_err());
+}
+
+#[test]
+fn d16_pass_end_is_a_shader_key() {
+    let tsv = b"title_id\t010000000000BEEF\n\
+        program_id\t010000000000BEEF\n\
+        name\tSynthetic Game\n\
+        d16_pass_end\te356305a9fe7e4de\n";
+    let conv = convert_game_tsv("010000000000BEEF", tsv).expect("convert game.tsv with d16_pass_end");
+    assert_eq!(conv.shaders.d16_pass_end, ["e356305a9fe7e4de".to_string()]);
+    assert_eq!(conv.bucket_counts[&KeyBucket::Shaders], 1);
+    let missing_key = b"title_id\t010000000000BEEF\nd16_pass_end\t\n";
+    assert!(convert_game_tsv("010000000000BEEF", missing_key).is_err());
+}
+
+#[test]
 fn centroid_input_is_a_shader_key() {
     let tsv = b"title_id\t010000000000BEEF\n\
         program_id\t010000000000BEEF\n\
