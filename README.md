@@ -13,7 +13,8 @@ until a 2.0.0:
   A kit that 1.0.0 opens opens with every 1.x, with the same digests and the same trust.
 - **The feed, version 1**: `feed.json`, its signature, and the answers about it. A feed that 1.0.0 reads is read by every 1.x.
 - **The public API** of `pnk`, `pnk-format`, `pnk-profile`, `pnk-patchops` and `pnk-keys`: names, signatures and what they do, the JSON of `pnk::ops`,
-  and the `code` of an error. Its text is for people and can change.
+  and the `code` of an error. Its text is for people and can change, but the one of
+  `needs_newer_app` keeps its start, `the kit needs a newer app, <min_app> or later`: an app reads the version from it.
 - **The same bytes**: an unchanged `game.tsv` converts to the same `runtime.toml`, and the same files pack to the same archive.
 
 A 1.x release can add:
