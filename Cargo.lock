@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "pnk"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "pnk-format"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64",
  "crc32fast",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "pnk-keys"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "base64",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "pnk-patchops"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pnk-format",
  "toml",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "pnk-profile"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "crc32fast",
  "pnk-format",

@@ -23,7 +23,7 @@ pub struct PnkFeedManifest {
 pub const FIXES_KIT_ID: &str = "fixes";
 
 /// Single kit advertisement inside a [`PnkFeedManifest`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PnkFeedEntry {
     pub title_id: String,
     pub name: String,
@@ -54,7 +54,7 @@ pub struct PnkFeedEntry {
 }
 
 /// An earlier version of a kit that can still be had.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OlderKit {
     pub kit_version: String,
     pub engine_baseline: u32,
