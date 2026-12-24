@@ -20,6 +20,8 @@ use pnk_format::{
 use pnk_profile::{compile_profile_bin, convert_game_tsv, parse_runtime_toml, verify_profile_bin};
 use serde::Serialize;
 
+use crate::feed::KitBuild;
+
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Serializable engine hold entry for probe results.
@@ -66,6 +68,8 @@ pub struct ProbeKitResult {
     pub engine_holds: Vec<EngineHoldDto>,
     /// App features the kit does not work without (`[abi].needs`).
     pub needs: Vec<String>,
+    /// The game versions the kit builds and how far each was played, in `kit.toml`'s order.
+    pub builds: Vec<KitBuild>,
     pub baseline_status: Option<String>,
     pub signature_state: String,
     pub tier: String,
@@ -293,6 +297,7 @@ pub fn probe_kit_bytes(
             })
             .collect(),
         needs: m.abi.needs.clone(),
+        builds: KitBuild::of(m),
         baseline_status: window.map(|w| baseline_status_str(m.abi.check_baseline(w))),
         signature_state: sig_state_str(kit.verification.state).to_string(),
         tier: tier.to_string(),

@@ -60,6 +60,12 @@ fn make_kit_archive(
          [game]\n\
          program_id = \"010000000000BEEF\"\n\
          engine = \"nintendo\"\n\
+         [builds.\"1.4.1\"]\n\
+         main = \"b424be15\"\n\
+         status = \"supported\"\n\
+         [builds.\"1.3.0\"]\n\
+         main = \"3ca12dfa\"\n\
+         status = \"untested\"\n\
          [capabilities]\n\
          runtime_tuning = true\n\
          [modules]\n\
@@ -98,6 +104,9 @@ fn probe_install_compile_and_diff_impact_end_to_end() {
     assert!(probed.has_runtime_profile);
     let json = to_json_string(&probed).unwrap();
     assert!(json.contains("\"tier_level\":0"));
+    // The file's order, not the versions'.
+    let builds = r#""builds":[{"version":"1.4.1","status":"supported"},{"version":"1.3.0","status":"untested"}]"#;
+    assert!(json.contains(builds), "{json}");
 
     // 2. diff_kit_impact_files before install -> fresh_install
     let install_dir = dir.join("installed-pack");
@@ -164,6 +173,19 @@ fn probe_install_compile_and_diff_impact_end_to_end() {
     assert_eq!(hdr_legacy.fps_limit, 60);
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn another_status_of_a_game_version_rebuilds_nothing() {
+    let (_, old) = make_kit_archive("1.0.0", 14, true, None);
+    let new = old
+        .replace("version = \"1.0.0\"", "version = \"1.0.1\"")
+        .replace("\"supported\"", "\"verified\"");
+    let parse = |t: &str| pnk_format::parse_kit_manifest(t.as_bytes()).unwrap();
+    let diff = pnk_format::diff_kits(&parse(&old), &parse(&new));
+    assert_ne!(parse(&old).builds, parse(&new).builds);
+    assert!(diff.changes.is_empty() && diff.metadata_changed);
+    assert_eq!(diff.impact, pnk_format::UpdateImpact::Meta);
 }
 
 #[test]

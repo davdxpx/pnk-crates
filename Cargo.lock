@@ -508,6 +508,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "miniz_oxide",
+ "serde",
  "sha2",
  "thiserror",
  "toml",

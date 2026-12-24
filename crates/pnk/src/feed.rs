@@ -7,6 +7,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use ed25519_dalek::{Signature, VerifyingKey};
+use pnk_format::{BuildStatus, KitManifest};
 use serde::{Deserialize, Serialize};
 
 /// Top-level JSON manifest describing available `.pnk` kits on a feed channel.
@@ -41,6 +42,9 @@ pub struct PnkFeedEntry {
     /// App features this version does not work without. Absent in a feed from before the field: `min_app_version` decides then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<Vec<String>>,
+    /// How far each game version of the kit was played ([`KitBuild`]). Absent in a feed from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builds: Option<Vec<KitBuild>>,
     /// Earlier versions: for apps that cannot use this one, and for a player who wants one back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub older: Vec<OlderKit>,
@@ -63,6 +67,46 @@ pub struct OlderKit {
     pub size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<Vec<String>>,
+    /// How far each game version of the kit was played ([`KitBuild`]). Absent in a feed from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builds: Option<Vec<KitBuild>>,
+}
+
+/// One game version a kit builds and how far it was played with that kit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitBuild {
+    pub version: String,
+    /// In a feed, a status this library does not know counts as untested.
+    #[serde(with = "build_status")]
+    pub status: BuildStatus,
+}
+
+impl KitBuild {
+    /// The game versions of a kit, in `kit.toml`'s order.
+    pub fn of(m: &KitManifest) -> Vec<Self> {
+        m.build_order
+            .iter()
+            .filter_map(|v| m.builds.get(v))
+            .map(|b| Self {
+                version: b.version.clone(),
+                status: b.status,
+            })
+            .collect()
+    }
+}
+
+mod build_status {
+    use pnk_format::BuildStatus;
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(s: &BuildStatus, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(s.as_str())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BuildStatus, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(BuildStatus::parse(&s).unwrap_or(BuildStatus::Untested))
+    }
 }
 
 /// One version's lines for players.
@@ -135,6 +179,9 @@ pub struct FeedAction {
     pub installed_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// How far each game version of the kit was played ([`KitBuild`]). Absent in a feed from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builds: Option<Vec<KitBuild>>,
     /// Every version the feed has, newest first. The entry itself is the first of them this app can use, or the newest when it
     /// can use none.
     #[serde(default)]
@@ -160,6 +207,9 @@ pub struct KitVersion {
     pub missing: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// How far each game version of the kit was played ([`KitBuild`]). Absent in a feed from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builds: Option<Vec<KitBuild>>,
 }
 
 /// Pure evaluation report produced by [`filter_and_diff_feed`].
@@ -501,6 +551,7 @@ pub fn evaluate_feed(
             min_app_version: kit.min_app_version.clone(),
             size: kit.size,
             needs: kit.needs.clone(),
+            builds: kit.builds.clone(),
         });
         all.sort_by(|a, b| compare_semver(&b.kit_version, &a.kit_version).unwrap_or(Ordering::Equal));
         let mut stops: Vec<Option<Blocked>> = all
@@ -520,6 +571,7 @@ pub fn evaluate_feed(
                 usable: stop.is_none(),
                 missing: stop.as_ref().map(|b| b.missing.clone()).unwrap_or_default(),
                 reason: stop.as_ref().map(|b| b.reason.clone()),
+                builds: v.builds.clone(),
             })
             .collect();
         let at = stops.iter().position(Option::is_none).unwrap_or(0);
@@ -570,6 +622,7 @@ pub fn evaluate_feed(
             action,
             installed_version,
             reason,
+            builds: pick.builds,
             versions,
             changes: kit.changes.clone(),
         });
@@ -1117,6 +1170,42 @@ mod tests {
         // The newest kit is installed and the app went back: nothing older is pushed over it.
         let ahead = &evaluate_feed(&m, &have("1.2.0", 'a'), &app).unwrap().entries[0];
         assert_eq!(ahead.action, FeedActionKind::DowngradeBlocked);
+    }
+
+    #[test]
+    fn each_version_says_how_far_its_game_versions_were_played() {
+        let app = app(&["kit.recommend"], "0.2.3");
+        let mut o = older("1.1.0", &["kit.recommend"], 'c');
+        o["builds"] = serde_json::json!([{"version": "1.4.1", "status": "experimental"}]);
+        let mut m = kit_with(Some(&["kit.options"]), serde_json::json!([o, older("1.0.0", &[], 'b')]));
+        // The order is the feed's, and a status from a later library does not cost the player the kit.
+        let list = r#"[{"version":"1.4.1","status":"verified"},{"version":"1.3.0","status":"gold"}]"#;
+        m.kits[0].builds = serde_json::from_str(list).unwrap();
+        let build = |version: &str, status| KitBuild {
+            version: version.into(),
+            status,
+        };
+        let e = &evaluate_feed(&m, &[], &app).unwrap().entries[0];
+        assert_eq!(e.kit_version, "1.1.0");
+        assert_eq!(e.builds, Some(vec![build("1.4.1", BuildStatus::Experimental)]));
+        let newest = Some(vec![
+            build("1.4.1", BuildStatus::Verified),
+            build("1.3.0", BuildStatus::Untested),
+        ]);
+        assert_eq!(e.versions[0].builds, newest);
+        assert_eq!(e.versions[1].builds, e.builds);
+        assert_eq!(e.versions[2].builds, None);
+        let json = serde_json::to_value(e).unwrap();
+        assert_eq!(json["builds"][0]["status"], "experimental");
+        assert_eq!(json["versions"][0]["builds"][0]["version"], "1.4.1");
+
+        // A feed from before the field says nothing, and neither does the answer.
+        let before = kit_with(None, serde_json::json!([]));
+        assert_eq!(before.kits[0].builds, None);
+        let text = serde_json::to_string(&before).unwrap();
+        assert!(!text.contains("builds"), "{text}");
+        let e = &evaluate_feed(&before, &[], &app).unwrap().entries[0];
+        assert!(!serde_json::to_string(e).unwrap().contains("builds"));
     }
 
     #[test]
