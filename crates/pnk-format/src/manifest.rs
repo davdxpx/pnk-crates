@@ -348,7 +348,8 @@ pub struct GameSpec {
     pub romfs_marker: Option<String>,
 }
 
-/// Support confidence for a specific game build in `[builds."<ver>"]`.
+/// How far a specific game build was played with this kit, in `[builds."<ver>"]`:
+/// built from this `.pnk` and played for a while, played, started, not run on Android as far as anyone knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildStatus {
     Verified,
@@ -358,7 +359,7 @@ pub enum BuildStatus {
 }
 
 impl BuildStatus {
-    fn parse(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "verified" => Self::Verified,
             "supported" => Self::Supported,
@@ -366,6 +367,15 @@ impl BuildStatus {
             "untested" => Self::Untested,
             _ => return None,
         })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Supported => "supported",
+            Self::Experimental => "experimental",
+            Self::Untested => "untested",
+        }
     }
 }
 
@@ -489,6 +499,8 @@ pub struct KitManifest {
     pub abi: AbiSpec,
     pub game: GameSpec,
     pub builds: BTreeMap<String, BuildEntry>,
+    /// The keys of `builds` in the file's order.
+    pub build_order: Vec<String>,
     pub capabilities: Capabilities,
     pub modules: BTreeMap<String, ModuleDigest>,
 }
@@ -598,6 +610,38 @@ fn parse_builds(doc: &Table) -> Result<BTreeMap<String, BuildEntry>, PnkError> {
         );
     }
     Ok(builds)
+}
+
+/// The keys of `[builds]` as the file lists them: `toml`'s table sorts them.
+fn build_order(text: &str) -> Result<Vec<String>, PnkError> {
+    #[derive(Default)]
+    struct Keys(Vec<String>);
+    impl<'de> serde::Deserialize<'de> for Keys {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = Keys;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a table")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Keys, A::Error> {
+                    let mut keys = Vec::new();
+                    while let Some((k, _)) = map.next_entry::<String, serde::de::IgnoredAny>()? {
+                        keys.push(k);
+                    }
+                    Ok(Keys(keys))
+                }
+            }
+            d.deserialize_map(Visitor)
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        #[serde(default)]
+        builds: Keys,
+    }
+    let doc: Doc = toml::from_str(text).map_err(|e| PnkError::new("toml", format!("kit.toml: {e}")))?;
+    Ok(doc.builds.0)
 }
 
 fn parse_modules(doc: &Table) -> Result<BTreeMap<String, ModuleDigest>, PnkError> {
@@ -717,6 +761,7 @@ pub fn parse_kit_manifest(bytes: &[u8]) -> Result<KitManifest, PnkError> {
     };
 
     let builds = parse_builds(&doc)?;
+    let build_order = build_order(decode_strict_utf8_lf(bytes, "kit.toml")?)?;
     let modules = parse_modules(&doc)?;
 
     Ok(KitManifest {
@@ -733,6 +778,7 @@ pub fn parse_kit_manifest(bytes: &[u8]) -> Result<KitManifest, PnkError> {
         abi,
         game,
         builds,
+        build_order,
         capabilities,
         modules,
     })
