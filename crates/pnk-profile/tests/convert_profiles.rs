@@ -81,11 +81,7 @@ fn ram_saver_survives_the_round_trip() {
         let tsv = format!("title_id\t010000000000BEEF\nprogram_id\t010000000000BEEF\nname\tSynthetic Game\n{rows}");
         convert_game_tsv("010000000000BEEF", tsv.as_bytes()).expect("convert game.tsv")
     };
-    for (rows, want) in [
-        ("", false),
-        ("ram_saver\toff\n", false),
-        ("ram_saver\ton\n", true),
-    ] {
+    for (rows, want) in [("", false), ("ram_saver\toff\n", false), ("ram_saver\ton\n", true)] {
         let toml = serialize_runtime_toml(&convert(rows).runtime).expect("serialize runtime.toml");
         assert_eq!(toml.contains("ram_saver"), want, "{rows:?}");
         let again = parse_runtime_toml(toml.as_bytes()).expect("reparse runtime.toml");
