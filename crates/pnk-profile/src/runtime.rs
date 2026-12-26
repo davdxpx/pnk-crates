@@ -233,6 +233,9 @@ pub struct DisplayDefaults {
     pub movie_nv12_colorspace: u8,
     #[serde(default = "default_true")]
     pub avc_low_latency: bool,
+    /// Enable RAM saver by default on devices with 16 GiB RAM or less unless the player chose otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ram_saver: bool,
 }
 
 fn default_op_mode() -> String {
@@ -259,6 +262,7 @@ impl Default for DisplayDefaults {
             needs_firmware_fonts: false,
             movie_nv12_colorspace: 0,
             avc_low_latency: true,
+            ram_saver: false,
         }
     }
 }
