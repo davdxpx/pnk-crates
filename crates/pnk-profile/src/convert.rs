@@ -756,6 +756,17 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
                 runtime.display_defaults.avc_low_latency = first != "off" && first != "0";
                 bump(KeyBucket::RuntimePlay);
             }
+            "ram_saver" => {
+                if !matches!(first, "on" | "off") {
+                    return Err(ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: format!("{key} must be on or off, got {first:?}"),
+                    });
+                }
+                runtime.display_defaults.ram_saver = first == "on";
+                bump(KeyBucket::RuntimePlay);
+            }
 
             // --- Policies (runtime.toml `play`) ---
             "tex_flush_upload" => {
