@@ -109,6 +109,49 @@ fn option_group_titles_its_options() {
 }
 
 #[test]
+fn code_word_converts_and_validates() {
+    let base = "title_id\t010000000000BEEF\nprogram_id\t010000000000BEEF\nname\tSynthetic Game\n";
+    let with_cw = format!("{base}code_word\t0123456789abcdef0123456789abcdef\t0x1040\t1f2003d5\t000080d2\n");
+    let conv_base = convert_game_tsv("010000000000BEEF", base.as_bytes()).expect("convert base");
+    let conv_cw = convert_game_tsv("010000000000BEEF", with_cw.as_bytes()).expect("convert code_word");
+    assert_eq!(conv_cw.patches_or_display.code_word.len(), 1);
+    assert_eq!(
+        conv_cw
+            .bucket_counts
+            .get(&KeyBucket::PatchesOrDisplay)
+            .copied()
+            .unwrap_or(0),
+        conv_base
+            .bucket_counts
+            .get(&KeyBucket::PatchesOrDisplay)
+            .copied()
+            .unwrap_or(0)
+            + 1
+    );
+    let toml_base = serialize_runtime_toml(&conv_base.runtime).expect("serialize base");
+    let toml_cw = serialize_runtime_toml(&conv_cw.runtime).expect("serialize code_word");
+    assert_eq!(toml_base, toml_cw);
+
+    let bad_rows = [
+        "code_word\t0123456789abcdef0123456789abcdef\t0x1040\t1f2003d5\n",
+        "code_word\t0123456789ABCDEF0123456789abcdef\t0x1040\t1f2003d5\t000080d2\n",
+        "code_word\t0123456789abcdef\t0x1040\t1f2003d5\t000080d2\n",
+        "code_word\t0123456789abcdef0123456789abcdef\t0x1042\t1f2003d5\t000080d2\n",
+        "code_word\t0123456789abcdef0123456789abcdef\t1040\t1f2003d5\t000080d2\n",
+        "code_word\t0123456789abcdef0123456789abcdef\t0x1040\t1f20\t000080d2\n",
+        "code_word\t0123456789abcdef0123456789abcdef\t0x1040\t1F2003D5\t000080d2\n",
+        "code_word\t0123456789abcdef0123456789abcdef\t0x1040\t1f2003d5\t1f2003d5\n",
+    ];
+    for row in bad_rows {
+        let tsv = format!("{base}{row}");
+        assert!(
+            convert_game_tsv("010000000000BEEF", tsv.as_bytes()).is_err(),
+            "expected error for {row:?}"
+        );
+    }
+}
+
+#[test]
 fn d16_pass_end_is_a_shader_key() {
     let tsv = b"title_id\t010000000000BEEF\n\
         program_id\t010000000000BEEF\n\
