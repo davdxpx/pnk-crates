@@ -99,6 +99,8 @@ pub struct CodeDisplayMigrationData {
     /// `name, label, description` rows titling the options of one `group=<name>`.
     pub option_group: Vec<String>,
     pub option_patch: Vec<String>,
+    /// `<32-hex build> <aligned 0xoffset> <8-hex expect> <8-hex replace>` startup code-word rows (`kit.code_word`).
+    pub code_word: Vec<String>,
     pub ue_malloc: Vec<String>,
     pub ue_fps_cvar: Option<String>,
     pub ue_texture_pool: Option<u32>,
@@ -1091,6 +1093,54 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
             }
             "option_patch" => {
                 code_disp.option_patch.push(joined);
+                bump(KeyBucket::PatchesOrDisplay);
+            }
+            "code_word" => {
+                let is_lower_hex = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'));
+                let bad = |message: String| ConvertError::Parse {
+                    game_id: game_id.into(),
+                    line: *line,
+                    message,
+                };
+                if vals.len() != 4 {
+                    return Err(bad(
+                        "code_word takes <32-hex build> <aligned 0xoffset> <8-hex expect> <8-hex replace>".into(),
+                    ));
+                }
+                let build_id = vals[0].trim();
+                let off_raw = vals[1].trim();
+                let expect = vals[2].trim();
+                let replace = vals[3].trim();
+                if build_id.len() != 32 || !is_lower_hex(build_id) {
+                    return Err(bad(format!(
+                        "code_word build id must be 32 lowercase hex digits, got {build_id:?}"
+                    )));
+                }
+                let Some(off_hex) = off_raw.strip_prefix("0x") else {
+                    return Err(bad(format!("code_word offset must start with 0x, got {off_raw:?}")));
+                };
+                if off_hex.is_empty() || !is_lower_hex(off_hex) {
+                    return Err(bad(format!("code_word offset must be lowercase hex, got {off_raw:?}")));
+                }
+                let off = u64::from_str_radix(off_hex, 16)
+                    .map_err(|e| bad(format!("code_word offset invalid {off_raw:?}: {e}")))?;
+                if off % 4 != 0 {
+                    return Err(bad(format!("code_word offset must be 4-byte aligned, got {off_raw:?}")));
+                }
+                if expect.len() != 8 || !is_lower_hex(expect) {
+                    return Err(bad(format!(
+                        "code_word expect must be 8 lowercase hex digits, got {expect:?}"
+                    )));
+                }
+                if replace.len() != 8 || !is_lower_hex(replace) {
+                    return Err(bad(format!(
+                        "code_word replace must be 8 lowercase hex digits, got {replace:?}"
+                    )));
+                }
+                if expect == replace {
+                    return Err(bad(format!("code_word replace must differ from expect ({expect})")));
+                }
+                code_disp.code_word.push(joined);
                 bump(KeyBucket::PatchesOrDisplay);
             }
             "ue_malloc" => {
