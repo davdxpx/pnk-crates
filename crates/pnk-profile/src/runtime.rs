@@ -319,6 +319,10 @@ pub struct GpuPolicies {
     pub chunk_draws: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tex_residency_mb: Option<u32>,
+    /// game.tsv `part_effects`: what lands when its part of a submission is done, `on` (occlusion reports and their events) or
+    /// `events` (an event on its own too). Absent: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_effects: Option<String>,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) extra: BTreeMap<String, Value>,
 }
@@ -380,6 +384,7 @@ impl Default for GpuPolicies {
             fg_compositor_rotate: false,
             chunk_draws: None,
             tex_residency_mb: None,
+            part_effects: None,
             extra: BTreeMap::new(),
         }
     }
@@ -437,6 +442,14 @@ pub struct HostPolicies {
     pub ikb_appear_delay: u16,
     #[serde(default)]
     pub ikb_word_guard: bool,
+    /// game.tsv `lock_spin`: microseconds an ArbitrateLock spins before it sleeps (1 to 200), which the launcher passes as
+    /// `PN_LOCK_SPIN`. Absent: the host's default (off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_spin_us: Option<u16>,
+    /// game.tsv `tick_poll`: microseconds a guest thread sleeps before each read of a system-counter poll the host catches (1 to
+    /// 1000). Absent: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tick_poll_us: Option<u16>,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) extra: BTreeMap<String, Value>,
 }
@@ -462,6 +475,8 @@ impl Default for HostPolicies {
             audio_feeder_ring: true,
             ikb_appear_delay: 0,
             ikb_word_guard: false,
+            lock_spin_us: None,
+            tick_poll_us: None,
             extra: BTreeMap::new(),
         }
     }

@@ -843,6 +843,44 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
                 runtime.policies.gpu.tbuf_copy = first != "off";
                 bump(KeyBucket::RuntimePlay);
             }
+            "lock_spin" | "tick_poll" => {
+                // digits only: parse() alone would take "+50", which Peanuts Native refuses
+                let us = first
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|_| first.bytes().all(|b| b.is_ascii_digit()));
+                if key == "lock_spin" {
+                    let us = us.filter(|us| (1..=200).contains(us) && !first.starts_with('0'));
+                    let us = us.ok_or_else(|| ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: format!("lock_spin takes microseconds, 1 to 200: {first:?}"),
+                    })?;
+                    runtime.policies.host.lock_spin_us = Some(us);
+                } else {
+                    let us = us.filter(|us| *us <= 1000).ok_or_else(|| ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: format!("tick_poll takes microseconds, 0 (off) to 1000: {first:?}"),
+                    })?;
+                    runtime.policies.host.tick_poll_us = (us > 0).then_some(us);
+                }
+                bump(KeyBucket::RuntimePlay);
+            }
+            "part_effects" => {
+                runtime.policies.gpu.part_effects = match first {
+                    "off" => None,
+                    "on" | "events" => Some(first.to_string()),
+                    _ => {
+                        return Err(ConvertError::Parse {
+                            game_id: game_id.into(),
+                            line: *line,
+                            message: format!("part_effects must be off, on or events: {first:?}"),
+                        });
+                    }
+                };
+                bump(KeyBucket::RuntimePlay);
+            }
             "fg_grid" => {
                 runtime.policies.gpu.fg_grid = first == "on";
                 bump(KeyBucket::RuntimePlay);
