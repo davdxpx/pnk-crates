@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org). What stays the same within 1.x is in the [README](README.md#what-1x-promises).
 
+## Unreleased
+
+- `game.tsv`: the key `arch` (`32` or `64`, `64` without it) converts to `[metadata] arch` of `runtime.toml`, and a `build` row can say it for one game
+  version (`arch=32`). Nothing is written for 64-bit games, so their `runtime.toml` keeps its bytes. A kit for a 32-bit game names the app feature
+  `arch.arm32` in `[abi] needs`.
+
 ## 1.0.0 (2026-12-24)
 
 The first stable version. Since the commit Peanuts Native 0.2.3 was developed with (16a0e99):

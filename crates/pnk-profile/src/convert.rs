@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::runtime::{
-    DriverAction, DriverPredicate, DriverRule, GameOption, MeshPrepassCut, MeshVegetationCut, ResPresetFromSpec,
-    ResPresetSpec, RomfsSubstituteSpec, RuntimeProfile, SceneOutputSpec, SceneScalePaletteSpec, SceneScaleSpec,
+    ARCHES, DriverAction, DriverPredicate, DriverRule, GameOption, MeshPrepassCut, MeshVegetationCut,
+    ResPresetFromSpec, ResPresetSpec, RomfsSubstituteSpec, RuntimeProfile, SceneOutputSpec, SceneScalePaletteSpec,
+    SceneScaleSpec,
 };
 
 /// Error during `game.tsv` parsing or conversion.
@@ -138,6 +139,18 @@ fn parse_u64_hex_or_dec(s: &str, game_id: &str, line: usize) -> Result<u64, Conv
             message: format!("invalid integer {s:?}: {e}"),
         })
     }
+}
+
+fn parse_arch(s: &str, game_id: &str, line: usize) -> Result<u8, ConvertError> {
+    ARCHES
+        .iter()
+        .copied()
+        .find(|a| a.to_string() == s)
+        .ok_or_else(|| ConvertError::Parse {
+            game_id: game_id.into(),
+            line,
+            message: format!("arch must be 32 or 64, got {s:?}"),
+        })
 }
 
 fn is_action_key(s: &str) -> bool {
@@ -427,7 +440,14 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
                 })?;
                 bump(KeyBucket::RuntimePlay);
             }
+            "arch" => {
+                runtime.metadata.arch = parse_arch(first, game_id, *line)?;
+                bump(KeyBucket::RuntimePlay);
+            }
             "build" => {
+                for arch in vals.iter().filter_map(|v| v.strip_prefix("arch=")) {
+                    parse_arch(arch, game_id, *line)?;
+                }
                 runtime.metadata.builds.push(joined);
                 bump(KeyBucket::RuntimePlay);
             }

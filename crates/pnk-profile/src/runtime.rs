@@ -717,8 +717,18 @@ fn default_restart() -> String {
     "restart".into()
 }
 
+/// Values of `arch` in `game.tsv` and `[metadata].arch`.
+pub(crate) const ARCHES: &[u8] = &[32, 64];
+
+fn default_arch() -> u8 {
+    64
+}
+fn is_default_arch(arch: &u8) -> bool {
+    *arch == default_arch()
+}
+
 /// Launch / identity metadata kept in `play` scope (`[metadata]`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ProfileMetadata {
     #[serde(default)]
@@ -735,6 +745,10 @@ pub struct ProfileMetadata {
     pub shader_note: String,
     #[serde(default)]
     pub baseline: u32,
+    /// The CPU of the game's code: `64` (AArch64), or `32` (AArch32), whose kit needs the app feature `arch.arm32`. An `arch=` in a row of
+    /// `builds` says it for that game version only.
+    #[serde(default = "default_arch", skip_serializing_if = "is_default_arch")]
+    pub arch: u8,
     #[serde(default)]
     pub builds: Vec<String>,
     #[serde(default)]
@@ -759,6 +773,33 @@ pub struct ProfileMetadata {
     pub graphics_scale: Vec<String>,
     #[serde(default)]
     pub scene_arg: Vec<String>,
+}
+
+impl Default for ProfileMetadata {
+    fn default() -> Self {
+        Self {
+            title_id: String::new(),
+            program_id: String::new(),
+            name: String::new(),
+            package: String::new(),
+            romfs_marker: String::new(),
+            shader_note: String::new(),
+            baseline: 0,
+            arch: default_arch(),
+            builds: Vec::new(),
+            android_builds: Vec::new(),
+            game_args: None,
+            game_env: None,
+            fastboot_env: None,
+            cheats: Vec::new(),
+            devtools: Vec::new(),
+            local_play: None,
+            online_play: None,
+            capture_keys: None,
+            graphics_scale: Vec::new(),
+            scene_arg: Vec::new(),
+        }
+    }
 }
 
 fn value_to_scalar_string(v: &Value, scope: &str, key: &str) -> Result<String, PnkError> {
@@ -1100,6 +1141,12 @@ pub fn parse_runtime_toml(bytes: &[u8]) -> Result<RuntimeProfile, PnkError> {
         return Err(PnkError::unknown_word(
             "schema:memory.mem_mode",
             format!("unknown mem_mode {mode:?}"),
+        ));
+    }
+    if !ARCHES.contains(&parsed.metadata.arch) {
+        return Err(PnkError::unknown_word(
+            "schema:metadata.arch",
+            format!("unknown arch {}", parsed.metadata.arch),
         ));
     }
     validate_extra_scalars(&parsed.policies.gpu.extra, "gpu")?;

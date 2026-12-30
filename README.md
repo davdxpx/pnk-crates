@@ -37,7 +37,7 @@ A 1.x release can add:
 | `kit.cert` | the role | gives no trust for it |
 | `feed.json` | a group of GPUs or a kind of driver | keeps it as text |
 | `feed.json` | an entry it cannot read | leaves out that entry and names it in `skipped` |
-| the kit | a module, a way to find shaders, a kind of patch or anchor, a `mem_mode` | refuses the kit. With `[abi] needs` the error's code is `needs_newer_app` |
+| the kit | a module, a way to find shaders, a kind of patch or anchor, a `mem_mode`, an `arch` | refuses the kit. With `[abi] needs` the error's code is `needs_newer_app` |
 
 So a kit that uses something new has to name a feature of the app in `[abi] needs`. `unknown_words` lists the words a kit's writer should hear of;
 `kitctl check` of peanuts-kits refuses them.

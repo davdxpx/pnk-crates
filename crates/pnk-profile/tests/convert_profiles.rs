@@ -95,6 +95,46 @@ fn ram_saver_survives_the_round_trip() {
 }
 
 #[test]
+fn arch_is_written_only_for_32_bit_code() {
+    let convert = |rows: &str| {
+        let tsv = format!("title_id\t010000000000BEEF\nprogram_id\t010000000000BEEF\nname\tSynthetic Game\n{rows}");
+        convert_game_tsv("010000000000BEEF", tsv.as_bytes())
+    };
+    let plain = serialize_runtime_toml(&convert("").expect("no arch").runtime).expect("serialize");
+    for (rows, want) in [("", 64), ("arch\t64\n", 64), ("arch\t32\n", 32)] {
+        let toml = serialize_runtime_toml(&convert(rows).expect("convert arch").runtime).expect("serialize");
+        assert_eq!(toml == plain, want == 64, "{rows:?}");
+        let again = parse_runtime_toml(toml.as_bytes()).expect("reparse runtime.toml");
+        assert_eq!(again.metadata.arch, want, "{rows:?}");
+    }
+
+    // One title, a 32-bit version and a 64-bit one: only the row of the 32-bit version says so
+    let row = "v65536\t1.1.0\tmain=00000000000000000000000000000001\tarch=32";
+    let conv = convert(&format!(
+        "build\t{row}\nbuild\tv131072\t2.0.0\tmain=00000000000000000000000000000002\n"
+    ))
+    .expect("convert mixed builds");
+    let toml = serialize_runtime_toml(&conv.runtime).expect("serialize");
+    let again = parse_runtime_toml(toml.as_bytes()).expect("reparse runtime.toml");
+    assert_eq!(again.metadata.arch, 64);
+    assert_eq!(again.metadata.builds.len(), 2);
+    assert_eq!(again.metadata.builds[0], row);
+
+    for bad in [
+        "arch\t16\n",
+        "arch\t032\n",
+        "arch\t\n",
+        "arch\tarm\n",
+        "build\tv0\t1.0.0\tarch=33\n",
+    ] {
+        let err = convert(bad).unwrap_err();
+        assert!(err.to_string().contains("arch must be 32 or 64"), "{bad:?}: {err}");
+    }
+    let unknown = b"format = \"pnk-runtime/1\"\n[metadata]\narch = 16\n";
+    assert_eq!(parse_runtime_toml(unknown).unwrap_err().code, "schema:metadata.arch");
+}
+
+#[test]
 fn option_group_titles_its_options() {
     let tsv = b"title_id\t010000000000BEEF\n\
         program_id\t010000000000BEEF\n\
