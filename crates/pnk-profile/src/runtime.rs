@@ -236,6 +236,9 @@ pub struct DisplayDefaults {
     /// Enable RAM saver by default on devices with 16 GiB RAM or less unless the player chose otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ram_saver: bool,
+    /// The game's DLSS runs on the app's stand-in upscaler, whose modes and sliders the launcher then offers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dlss_standin: bool,
 }
 
 fn default_op_mode() -> String {
@@ -263,6 +266,7 @@ impl Default for DisplayDefaults {
             movie_nv12_colorspace: 0,
             avc_low_latency: true,
             ram_saver: false,
+            dlss_standin: false,
         }
     }
 }
@@ -559,6 +563,8 @@ pub struct DriverRule {
     pub set_option: Option<String>,
     #[serde(default)]
     pub set_policy: Option<String>,
+    /// Every setting of a row that names more than `recommend`, `set_option` or `set_policy` can hold. Empty for all others, whose bytes
+    /// stay those of 1.0.0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<DriverAction>,
     #[serde(default)]
@@ -751,6 +757,9 @@ pub struct ProfileMetadata {
     pub arch: u8,
     #[serde(default)]
     pub builds: Vec<String>,
+    /// `nro_build` rows: `<version> <NRO name>=<build ID>...`, the NROs a game version loads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nro_builds: Vec<String>,
     #[serde(default)]
     pub android_builds: Vec<String>,
     #[serde(default)]
@@ -767,6 +776,9 @@ pub struct ProfileMetadata {
     pub local_play: Option<String>,
     #[serde(default)]
     pub online_play: Option<String>,
+    /// The launcher offers its Link Play settings for the game.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link_play: bool,
     #[serde(default)]
     pub capture_keys: Option<String>,
     #[serde(default)]
@@ -787,6 +799,7 @@ impl Default for ProfileMetadata {
             baseline: 0,
             arch: default_arch(),
             builds: Vec::new(),
+            nro_builds: Vec::new(),
             android_builds: Vec::new(),
             game_args: None,
             game_env: None,
@@ -795,6 +808,7 @@ impl Default for ProfileMetadata {
             devtools: Vec::new(),
             local_play: None,
             online_play: None,
+            link_play: false,
             capture_keys: None,
             graphics_scale: Vec::new(),
             scene_arg: Vec::new(),

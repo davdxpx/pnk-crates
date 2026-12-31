@@ -4,6 +4,14 @@ Versions follow [Semantic Versioning](https://semver.org). What stays the same w
 
 ## Unreleased
 
+- `game.tsv`: the keys `ram_saver`, `dlss_standin`, `link_play`, `nro_build`, `fs_nan_zero`, `skip_layers`, `mesh_occlusion`, `scene_scale_palette`,
+  `scene_output`, `scene_scale`, `res_preset` and `res_preset_from` convert to optional parts of `runtime.toml`. `code_word` and `fps_plan_120` convert
+  to `CodeDisplayMigrationData`, and the second value of `guest_vulkan` is kept as `guest_vulkan_mode`.
+- `runtime.toml` also holds the rows of `mesh_prepass_cut`, `mesh_vegetation_cut` and `romfs_substitute`, `value=` and `default=` of an `option` row, and
+  the `feature.` terms of a `recommend` row.
+- A `recommend` row can name several settings. `[[driver_rules.actions]]` lists them where `recommend`, `set_option` and `set_policy` cannot hold them
+  all. Every other row keeps its bytes.
+- `patch-ops/1`: the operations `frame_step`, `code_word` and `obs_action`.
 - `game.tsv`: the key `arch` (`32` or `64`, `64` without it) converts to `[metadata] arch` of `runtime.toml`, and a `build` row can say it for one game
   version (`arch=32`). Nothing is written for 64-bit games, so their `runtime.toml` keeps its bytes. A kit for a 32-bit game names the app feature
   `arch.arm32` in `[abi] needs`.

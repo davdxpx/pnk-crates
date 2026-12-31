@@ -54,4 +54,6 @@ jobs:
         env:
           PEANUTS_GAMES_DIR: ${{ github.workspace }}/app/games
           PEANUTS_EXPECT_PROFILE_COUNT: 282
+          # Every runtime.toml of that commit as 1.0.0 wrote it: it stays the same until a 2.0.0
+          PEANUTS_EXPECT_RUNTIME_SHA256: 255cd731db9312c222378eee6b9444c52b4eaeaf70d008f0fe43cc437d512123
         run: cargo test --locked -p pnk-profile --test convert_profiles -- --nocapture

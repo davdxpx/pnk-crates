@@ -65,6 +65,8 @@ pub struct ShaderMigrationData {
     pub shader_key_skip: Option<String>,
     pub guest_spirv: Vec<String>,
     pub guest_vulkan: Option<String>,
+    /// The second value of `guest_vulkan`: how the host presents the game's frames, such as `hagi`.
+    pub guest_vulkan_mode: Option<String>,
     pub depth_mode: Option<String>,
     pub subgroup_one_lane: Vec<String>,
     pub mesh_prepass_cut: Vec<String>,
@@ -88,6 +90,8 @@ pub struct ShaderMigrationData {
 #[non_exhaustive]
 pub struct CodeDisplayMigrationData {
     pub fpslocker_plan: Vec<String>,
+    /// Code-plan rows for a start at 120 fps, in the form of `fpslocker_plan`.
+    pub fps_plan_120: Vec<String>,
     pub fpslocker: Vec<String>,
     pub fps_lock: Vec<String>,
     pub fps_memory: Vec<String>,
@@ -159,8 +163,15 @@ fn is_action_key(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
+/// Whether `recommend`, `set_option` or `set_policy` holds the whole action column: one setting, or only options.
+fn is_plain_action(action: &str) -> bool {
+    action.split_whitespace().count() == 1 || action.split_whitespace().all(|t| t.starts_with("option."))
+}
+
 fn parse_recommend_rule(cols: &[String]) -> DriverRule {
     let pred_raw = cols.first().map(String::as_str).unwrap_or("");
+    let action = cols.get(1).map(String::as_str).unwrap_or("");
+    let note = cols.get(2..).unwrap_or_default().join(" ").trim().to_string();
     let mut pred = DriverPredicate::default();
 
     if pred_raw == "any" {
@@ -195,60 +206,77 @@ fn parse_recommend_rule(cols: &[String]) -> DriverRule {
         when: pred,
         ..Default::default()
     };
+    if is_plain_action(action) {
+        // the bytes 1.0.0 wrote: a changed runtime.toml makes every player build the kit again
+        if let Some(drv) = action.strip_prefix("driver=") {
+            rule.recommend = Some(if drv == "18" {
+                "turnip".into()
+            } else {
+                format!("driver_{drv}")
+            });
+        } else if let Some(opt) = action.strip_prefix("option.") {
+            rule.set_option = Some(opt.to_string());
+        } else if !action.is_empty() {
+            rule.set_policy = Some(action.to_string());
+        }
+        rule.note = (!note.is_empty()).then_some(note);
+        return rule;
+    }
     let mut note_parts = Vec::new();
     let mut opt_legacy_parts = Vec::new();
 
-    for col in cols.iter().skip(1) {
-        for tok in col.split_whitespace() {
-            if let Some((k, v)) = tok.split_once('=')
-                && is_action_key(k)
-                && !v.is_empty()
-            {
-                if k == "driver" {
-                    let mapped = match v {
-                        "18" => "turnip".to_string(),
-                        "system" => "system".to_string(),
-                        other if other.bytes().all(|b| b.is_ascii_digit()) => format!("driver_{other}"),
-                        other => other.to_string(),
-                    };
-                    if rule.recommend.is_none() {
-                        rule.recommend = Some(mapped.clone());
-                    }
-                    rule.actions.push(DriverAction::Driver { value: mapped });
-                } else if let Some(opt_name) = k.strip_prefix("option.")
-                    && !opt_name.is_empty()
-                {
-                    let rendered = format!("{opt_name}={v}");
-                    opt_legacy_parts.push(rendered);
-                    rule.actions.push(DriverAction::Option {
-                        name: opt_name.to_string(),
-                        value: v.to_string(),
-                    });
-                } else {
-                    if rule.set_policy.is_none() {
-                        rule.set_policy = Some(format!("{k}={v}"));
-                    }
-                    rule.actions.push(DriverAction::Setting {
-                        key: k.to_string(),
-                        value: v.to_string(),
-                    });
+    for tok in action.split_whitespace() {
+        if let Some((k, v)) = tok.split_once('=')
+            && is_action_key(k)
+            && !v.is_empty()
+        {
+            if k == "driver" {
+                let mapped = match v {
+                    "18" => "turnip".to_string(),
+                    "system" => "system".to_string(),
+                    other if other.bytes().all(|b| b.is_ascii_digit()) => format!("driver_{other}"),
+                    other => other.to_string(),
+                };
+                if rule.recommend.is_none() {
+                    rule.recommend = Some(mapped.clone());
                 }
-            } else if let Some(opt_name) = tok.strip_prefix("option.")
+                rule.actions.push(DriverAction::Driver { value: mapped });
+            } else if let Some(opt_name) = k.strip_prefix("option.")
                 && !opt_name.is_empty()
             {
-                opt_legacy_parts.push(opt_name.to_string());
+                let rendered = format!("{opt_name}={v}");
+                opt_legacy_parts.push(rendered);
                 rule.actions.push(DriverAction::Option {
                     name: opt_name.to_string(),
-                    value: "on".to_string(),
+                    value: v.to_string(),
                 });
             } else {
-                note_parts.push(tok.to_string());
+                if rule.set_policy.is_none() {
+                    rule.set_policy = Some(format!("{k}={v}"));
+                }
+                rule.actions.push(DriverAction::Setting {
+                    key: k.to_string(),
+                    value: v.to_string(),
+                });
             }
+        } else if let Some(opt_name) = tok.strip_prefix("option.")
+            && !opt_name.is_empty()
+        {
+            opt_legacy_parts.push(opt_name.to_string());
+            rule.actions.push(DriverAction::Option {
+                name: opt_name.to_string(),
+                value: "on".to_string(),
+            });
+        } else {
+            note_parts.push(tok.to_string());
         }
     }
 
     if !opt_legacy_parts.is_empty() {
         rule.set_option = Some(opt_legacy_parts.join(" "));
+    }
+    if !note.is_empty() {
+        note_parts.push(note);
     }
     if !note_parts.is_empty() {
         rule.note = Some(note_parts.join(" "));
@@ -451,6 +479,21 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
                 runtime.metadata.builds.push(joined);
                 bump(KeyBucket::RuntimePlay);
             }
+            "nro_build" => {
+                let named = |v: &String| {
+                    v.split_once('=')
+                        .is_some_and(|(nro, id)| !nro.is_empty() && !id.is_empty())
+                };
+                if first.is_empty() || vals.len() < 2 || !vals[1..].iter().all(named) {
+                    return Err(ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: "nro_build requires <version> <NRO name>=<build ID>...".into(),
+                    });
+                }
+                runtime.metadata.nro_builds.push(joined);
+                bump(KeyBucket::RuntimePlay);
+            }
             "android_thread_tuning" => {
                 let build = vals.get(1).map(|v| v.trim().to_string()).unwrap_or_default();
                 if first.is_empty() || build.is_empty() {
@@ -520,6 +563,17 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
             }
             "online_play" => {
                 runtime.metadata.online_play = Some(joined);
+                bump(KeyBucket::RuntimePlay);
+            }
+            "link_play" => {
+                if !matches!(first, "0" | "1") {
+                    return Err(ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: format!("link_play must be 0 or 1, got {first:?}"),
+                    });
+                }
+                runtime.metadata.link_play = first == "1";
                 bump(KeyBucket::RuntimePlay);
             }
             "capture_keys" => {
@@ -778,6 +832,18 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
                 runtime.display_defaults.avc_low_latency = first != "off" && first != "0";
                 bump(KeyBucket::RuntimePlay);
             }
+            "dlss_standin" => {
+                // the app takes any row as on, so a row that says anything else is a mistake
+                if first != "1" {
+                    return Err(ConvertError::Parse {
+                        game_id: game_id.into(),
+                        line: *line,
+                        message: format!("dlss_standin must be 1 (leave the row out for off), got {first:?}"),
+                    });
+                }
+                runtime.display_defaults.dlss_standin = true;
+                bump(KeyBucket::RuntimePlay);
+            }
             "ram_saver" => {
                 if !matches!(first, "on" | "off") {
                     return Err(ConvertError::Parse {
@@ -945,6 +1011,7 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
             }
             "guest_vulkan" => {
                 shaders.guest_vulkan = Some(first.to_string());
+                shaders.guest_vulkan_mode = vals.get(1).filter(|v| !v.is_empty()).cloned();
                 bump(KeyBucket::Shaders);
             }
             "depth_mode" => {
@@ -1062,6 +1129,10 @@ pub fn convert_game_tsv(game_id: &str, tsv_bytes: &[u8]) -> Result<ConvertedProf
             // fps_plan is the older name of fpslocker_plan, still read everywhere (games/README.md)
             "fpslocker_plan" | "fps_plan" => {
                 code_disp.fpslocker_plan.push(joined);
+                bump(KeyBucket::PatchesOrDisplay);
+            }
+            "fps_plan_120" => {
+                code_disp.fps_plan_120.push(joined);
                 bump(KeyBucket::PatchesOrDisplay);
             }
             "fpslocker" => {

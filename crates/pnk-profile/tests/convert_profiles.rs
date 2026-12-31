@@ -365,6 +365,81 @@ fn converts_switch2_multi_action_recommend_shader_hints_res_presets_and_option_a
     assert_eq!(parse_runtime_toml(bad_sub).unwrap_err().code, "schema:romfs_substitute");
 }
 
+fn convert_rows(rows: &str) -> Result<pnk_profile::ConvertedProfile, pnk_profile::ConvertError> {
+    let tsv = format!("title_id\t010000000000BEEF\nprogram_id\t010000000000BEEF\nname\tSynthetic Game\n{rows}\n");
+    convert_game_tsv("010000000000BEEF", tsv.as_bytes())
+}
+
+/// A row 1.0.0 could hold keeps its bytes: `(action columns, recommend, set_option, set_policy, note)`, as 1.0.0 converted them.
+#[test]
+fn a_plain_recommend_row_keeps_the_form_of_1_0_0() {
+    for (cols, recommend, set_option, set_policy, note) in [
+        ("driver=18", Some("turnip"), None, None, None),
+        ("driver=819", Some("driver_819"), None, None, None),
+        ("pso_async=off", None, None, Some("pso_async=off"), None),
+        ("option.DM_A=on", None, Some("DM_A=on"), None, None),
+        (
+            "option.DM_A=on option.DM_B=on",
+            None,
+            Some("DM_A=on option.DM_B=on"),
+            None,
+            None,
+        ),
+        (
+            "fps_cap=30\tMeasured  at fps=60",
+            None,
+            None,
+            Some("fps_cap=30"),
+            Some("Measured  at fps=60"),
+        ),
+    ] {
+        let conv = convert_rows(&format!("recommend\tany\t{cols}")).expect(cols);
+        let rule = &conv.runtime.driver_rules[0];
+        assert_eq!(rule.recommend.as_deref(), recommend, "{cols}");
+        assert_eq!(rule.set_option.as_deref(), set_option, "{cols}");
+        assert_eq!(rule.set_policy.as_deref(), set_policy, "{cols}");
+        assert_eq!(rule.note.as_deref(), note, "{cols}");
+        let toml = serialize_runtime_toml(&conv.runtime).expect("serialize");
+        assert!(!toml.contains("actions"), "{cols}: {toml}");
+    }
+    let mixed = convert_rows("recommend\tany\tdriver=18 fps_cap=30\tMeasured at fps=60").expect("mixed");
+    let rule = &mixed.runtime.driver_rules[0];
+    assert_eq!(rule.actions.len(), 2);
+    assert_eq!(rule.note.as_deref(), Some("Measured at fps=60"));
+}
+
+#[test]
+fn converts_link_play_dlss_standin_nro_build_fps_plan_120_and_guest_vulkan_mode() {
+    let conv = convert_rows(
+        "link_play\t1\ndlss_standin\t1\nnro_build\t1.0.1\tnro0=ab12\tnro1=cd34\nfps_plan_120\t00\tm0x10\t009545bd\tb0x0\n\
+         guest_vulkan\t00112233445566778899aabbccddeeff\thagi",
+    )
+    .expect("convert");
+    assert!(conv.runtime.metadata.link_play && conv.runtime.display_defaults.dlss_standin);
+    assert_eq!(conv.runtime.metadata.nro_builds, ["1.0.1\tnro0=ab12\tnro1=cd34"]);
+    assert_eq!(conv.patches_or_display.fps_plan_120, ["00\tm0x10\t009545bd\tb0x0"]);
+    assert_eq!(
+        conv.shaders.guest_vulkan.as_deref(),
+        Some("00112233445566778899aabbccddeeff")
+    );
+    assert_eq!(conv.shaders.guest_vulkan_mode.as_deref(), Some("hagi"));
+    let toml = serialize_runtime_toml(&conv.runtime).expect("serialize");
+    assert_eq!(parse_runtime_toml(toml.as_bytes()).expect("reparse"), conv.runtime);
+
+    let off = serialize_runtime_toml(&convert_rows("link_play\t0").expect("off").runtime).expect("serialize");
+    for key in ["link_play", "dlss_standin", "nro_builds"] {
+        assert!(toml.contains(key) && !off.contains(key), "{key}");
+    }
+    for bad in [
+        "link_play\ton",
+        "dlss_standin\t0",
+        "nro_build\t1.0.1",
+        "nro_build\t1.0.1\tnro0=",
+    ] {
+        assert!(convert_rows(bad).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn converts_real_game_tsv_profiles_when_env_set() {
     let Ok(raw_dir) = std::env::var("PEANUTS_GAMES_DIR") else {
@@ -401,6 +476,7 @@ fn converts_real_game_tsv_profiles_when_env_set() {
     let mut bucket_totals: BTreeMap<KeyBucket, usize> = BTreeMap::new();
     let mut baseline_counts: BTreeMap<u32, usize> = BTreeMap::new();
     let mut failures = Vec::new();
+    let mut converted = Vec::new();
     let mut compile_total_ns = 0u128;
 
     for dir in &dirs {
@@ -415,6 +491,7 @@ fn converts_real_game_tsv_profiles_when_env_set() {
                 }
 
                 let toml_str = serialize_runtime_toml(&conv.runtime).expect("serialize runtime.toml");
+                converted.extend_from_slice(format!("{game_id}\n{toml_str}").as_bytes());
                 let reparsed = parse_runtime_toml(toml_str.as_bytes()).expect("reparse runtime.toml");
                 assert_eq!(reparsed.metadata.title_id, conv.runtime.metadata.title_id);
                 assert_eq!(reparsed.engine.preset, conv.runtime.engine.preset);
@@ -434,6 +511,13 @@ fn converts_real_game_tsv_profiles_when_env_set() {
     }
 
     assert!(failures.is_empty(), "profile conversion failures: {failures:?}");
+    if let Ok(expected) = std::env::var("PEANUTS_EXPECT_RUNTIME_SHA256") {
+        assert_eq!(
+            pnk_format::sha256_hex(&converted),
+            expected,
+            "an unchanged game.tsv converts to other bytes than with 1.0.0 (README, What 1.x promises)"
+        );
+    }
     println!(
         "Converted {} profiles; total profile.bin compile {:.3} ms",
         dirs.len(),
