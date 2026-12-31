@@ -89,7 +89,7 @@ at most 1 MiB. `build_pnk_zip` writes such archives. Many ZIP tools do not.
 
 `profile.bin` is not a format to keep or send: the version that wrote it reads it.
 
-Changes are in [CHANGELOG.md](CHANGELOG.md). A program names the tag it builds with, `tag = "v1.0.0"`, or its commit.
+Changes are in [CHANGELOG.md](CHANGELOG.md). A program names the tag it builds with, `tag = "v1.1.0"`, or its commit.
 
 ## Workspace Crates
 

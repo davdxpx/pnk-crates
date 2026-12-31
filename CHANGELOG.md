@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org). What stays the same within 1.x is in the [README](README.md#what-1x-promises).
 
-## Unreleased
+## 1.1.0 (2026-12-31)
 
 - `game.tsv`: the keys `ram_saver`, `dlss_standin`, `link_play`, `nro_build`, `fs_nan_zero`, `skip_layers`, `mesh_occlusion`, `scene_scale_palette`,
   `scene_output`, `scene_scale`, `res_preset` and `res_preset_from` convert to optional parts of `runtime.toml`. `code_word` and `fps_plan_120` convert
