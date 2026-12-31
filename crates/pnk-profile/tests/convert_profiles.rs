@@ -524,3 +524,38 @@ fn converts_real_game_tsv_profiles_when_env_set() {
         compile_total_ns as f64 / 1_000_000.0
     );
 }
+
+#[test]
+fn lock_spin_tick_poll_and_part_effects() {
+    let row = |rows: &str| {
+        let tsv = format!("title_id\t010000000000BEEF\nprogram_id\t010000000000BEEF\nname\tSynthetic Game\n{rows}");
+        convert_game_tsv("010000000000BEEF", tsv.as_bytes())
+    };
+    let conv = row("lock_spin\t50\ntick_poll\t100\npart_effects\tevents\n").expect("the three keys");
+    assert_eq!(conv.runtime.policies.host.lock_spin_us, Some(50));
+    assert_eq!(conv.runtime.policies.host.tick_poll_us, Some(100));
+    assert_eq!(conv.runtime.policies.gpu.part_effects.as_deref(), Some("events"));
+    let toml_str = serialize_runtime_toml(&conv.runtime).expect("serialize runtime.toml");
+    let back = parse_runtime_toml(toml_str.as_bytes()).expect("reparse runtime.toml");
+    assert_eq!(back.policies, conv.runtime.policies);
+
+    // off, and a profile without them, write nothing: no existing kit's runtime.toml changes
+    for rows in ["", "tick_poll\t0\npart_effects\toff\n"] {
+        let toml_str = serialize_runtime_toml(&row(rows).expect("off").runtime).expect("serialize");
+        for key in ["lock_spin_us", "tick_poll_us", "part_effects"] {
+            assert!(!toml_str.contains(key), "{key} written for {rows:?}");
+        }
+    }
+    for bad in [
+        "lock_spin\t0",
+        "lock_spin\t201",
+        "lock_spin\t050",
+        "lock_spin\t+50",
+        "tick_poll\t1001",
+        "tick_poll\t-1",
+        "tick_poll\t+100",
+        "part_effects\tyes",
+    ] {
+        assert!(row(&format!("{bad}\n")).is_err(), "{bad}");
+    }
+}
