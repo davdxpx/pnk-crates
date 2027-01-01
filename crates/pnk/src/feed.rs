@@ -126,6 +126,9 @@ pub struct PnkFeedEntry {
     /// What this version and the ones before it changed, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<KitChanges>,
+    /// Optional provider specification for online play (for example `rustendo:mk8dx@4.0.1/tested openpak@latest/tested`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_play: Option<String>,
 }
 
 /// An earlier version of a kit that can still be had.
@@ -327,6 +330,9 @@ pub struct FeedAction {
     pub versions: Vec<KitVersion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<KitChanges>,
+    /// Optional provider specification for online play copied from the signed feed entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_play: Option<String>,
 }
 
 /// One version of a kit, as the running app sees it. One it cannot use yet can be fetched ahead, for the app that will.
@@ -789,6 +795,7 @@ pub fn evaluate_feed(
             builds: pick.builds,
             versions,
             changes: kit.changes.clone(),
+            online_play: kit.online_play.clone(),
         });
     }
 
@@ -1468,5 +1475,28 @@ mod tests {
         let report = evaluate_feed(&bad, &[], &app).unwrap();
         assert!(report.skipped[0].reason.contains("https://") && report.skipped[0].reason.contains("1.0.0"));
         assert_eq!(report.entries[0].versions.len(), 1, "the kit itself is still there");
+    }
+
+    #[test]
+    fn online_play_round_trips_and_forwards_to_action() {
+        let mut m = kit_with(Some(&[]), serde_json::json!([]));
+        assert_eq!(m.kits[0].online_play, None);
+        let serialized_none = serde_json::to_string(&m.kits[0]).unwrap();
+        assert!(!serialized_none.contains("online_play"));
+        let report_none = evaluate_feed(&m, &[], &app(&[], "0.2.3")).unwrap();
+        assert_eq!(report_none.entries[0].online_play, None);
+
+        m.kits[0].online_play = Some("rustendo:mk8dx@4.0.1/tested openpak@latest/tested".to_string());
+        let json = serde_json::to_string(&m).unwrap();
+        let parsed: PnkFeedManifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed.kits[0].online_play.as_deref(),
+            Some("rustendo:mk8dx@4.0.1/tested openpak@latest/tested")
+        );
+        let report = evaluate_feed(&parsed, &[], &app(&[], "0.2.3")).unwrap();
+        assert_eq!(
+            report.entries[0].online_play.as_deref(),
+            Some("rustendo:mk8dx@4.0.1/tested openpak@latest/tested")
+        );
     }
 }
